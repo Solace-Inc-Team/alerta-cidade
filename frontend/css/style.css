@@ -93,6 +93,16 @@ code { background: var(--gray-100); padding: 2px 6px; border-radius: 6px; font-s
   .main { padding-bottom: 90px; }
 }
 
+@media (max-width: 560px) {
+  .topbar-inner { padding: 10px 12px; gap: 8px; }
+  .brand { min-width: 0; gap: 6px; font-size: 16px; }
+  .brand-name { white-space: nowrap; }
+  .user-chip { flex-shrink: 0; padding: 4px; }
+  .user-chip-text { display: none; }
+  .notif-wrap, .logout-btn { flex-shrink: 0; }
+  .icon-btn { padding: 7px; }
+}
+
 /* ---------------- botões ---------------- */
 .btn { border: none; border-radius: 10px; padding: 11px 18px; font-weight: 700; font-size: 14px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; transition: transform .05s ease, background .15s ease; white-space: nowrap; }
 .btn:active { transform: scale(.98); }
@@ -318,6 +328,13 @@ select { background: var(--white); border: 1.5px solid var(--gray-200); border-r
 .empty-state { text-align: center; padding: 60px 20px; color: var(--gray-500); }
 .empty-icon { width: 52px; height: 52px; border-radius: 50%; background: var(--gray-100); display: flex; align-items: center; justify-content: center; margin: 0 auto 14px; color: var(--gray-400); }
 .empty-state h3 { color: var(--black); }
+.dashboard-load-state .btn { margin-top: 12px; }
+.dashboard-load-error, .session-restore-error, .draft-media-notice { margin-bottom: 16px; padding: 14px 16px; border: 1px solid var(--gray-200); border-radius: 12px; background: var(--gray-50); color: var(--ink); }
+.dashboard-load-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dashboard-refreshing { margin: -10px 0 16px; color: var(--gray-500); font-size: 13px; }
+.session-restore-error p, .draft-media-notice p { margin: 0 0 10px; }
+.draft-media-notice > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.draft-media-error, .session-restore-error { border-color: var(--red-light); background: var(--red-light); }
 
 /* ---------------- notificações (sino) ---------------- */
 .notif-wrap { position: relative; }
@@ -357,4 +374,5 @@ select { background: var(--white); border: 1.5px solid var(--gray-200); border-r
   .notif-dropdown { right: -60px; }
   .location-picker-head { align-items: flex-start; flex-direction: column; }
   .location-map { height: 240px; }
+  .dashboard-load-error { align-items: stretch; flex-direction: column; }
 }

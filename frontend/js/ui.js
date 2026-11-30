@@ -14,6 +14,12 @@ const state = {
   pendingProfilePhoto: null,
   pendingMedia: null,      // { type: 'photo'|'video', url, durationSeconds } — mídia da denúncia em edição
   draft: null,             // rascunho da denúncia (persistido em LocalStorage)
+  draftMediaLoading: false,
+  draftMediaError: null,
+  sessionRestoreError: null,
+  sessionRestoreRetrying: false,
+  dashboardLoadStatus: 'idle',
+  dashboardLoadError: null,
   replyingTo: null,        // id do comentário sendo respondido
   notifOpen: false,
   toast: null,
@@ -26,11 +32,19 @@ const state = {
   cameraRecording: false,
   cameraOnDone: null,
   sourceCallbacks: null,
+  pendingLikes: new Set(),
 };
 
 const app = document.getElementById('app');
+const pendingFormSubmissions = new WeakSet();
+let dashboardSearchTimer;
+let adminSearchTimer;
+let draftMediaRequestId = 0;
+let dashboardLoadRequestId = 0;
+let authActionVersion = 0;
 
 function go(screen, extra) {
+  const mediaRequestId = ++draftMediaRequestId;
   state.screen = screen;
   state.notifOpen = false;
   if (extra) Object.assign(state, extra);
@@ -41,7 +55,16 @@ function go(screen, extra) {
       const draft = getDraft(user.id);
       state.draft = draft || {};
       state.pendingMedia = (draft && draft.media) || null;
+      if (draft && (draft.hasMedia !== false || draft.media)) {
+        hydrateDraftMedia(user.id, draft, mediaRequestId);
+      } else {
+        state.draftMediaLoading = false;
+        state.draftMediaError = null;
+      }
     }
+  } else {
+    state.draftMediaLoading = false;
+    state.draftMediaError = null;
   }
 
   render();
@@ -50,14 +73,53 @@ function go(screen, extra) {
 
 function showToast(msg, type) {
   state.toast = { msg, type: type || 'success' };
-  render();
+  renderToastOnly();
   clearTimeout(showToast._t);
   showToast._t = setTimeout(() => { state.toast = null; renderToastOnly(); }, 2800);
+}
+
+function hydrateDraftMedia(userId, draft, requestId) {
+  state.draftMediaLoading = true;
+  state.draftMediaError = null;
+  loadDraftMedia(userId, draft && draft.media).then(media => {
+    if (
+      requestId !== draftMediaRequestId
+      || state.screen !== 'create'
+      || currentUser()?.id !== userId
+    ) return;
+    if ((draft?.hasMedia || draft?.media) && !media) {
+      throw new Error('A mídia selecionada não foi encontrada no armazenamento.');
+    }
+    state.pendingMedia = media;
+    state.draft = { ...state.draft, media, hasMedia: !!media };
+    state.draftMediaLoading = false;
+    state.draftMediaError = null;
+    if (!media && draft) saveDraft(userId, state.draft);
+    render();
+  }).catch(error => {
+    if (
+      requestId !== draftMediaRequestId
+      || state.screen !== 'create'
+      || currentUser()?.id !== userId
+    ) return;
+    state.draftMediaLoading = false;
+    state.draftMediaError = error.message;
+    render();
+  });
+}
+
+function retryDraftMediaHydration() {
+  const user = currentUser();
+  if (!user || state.draftMediaLoading) return;
+  const requestId = ++draftMediaRequestId;
+  hydrateDraftMedia(user.id, state.draft || {}, requestId);
+  render();
 }
 
 function renderToastOnly() {
   const el = document.getElementById('toast-root');
   if (el) el.outerHTML = toastHTML();
+  else app.insertAdjacentHTML('beforeend', toastHTML());
 }
 
 function toastHTML() {
@@ -113,7 +175,11 @@ function render() {
   if (!user) { state.screen = 'auth'; }
   else if (state.screen === 'auth') { state.screen = 'dashboard'; }
 
-  LocationMap.destroy();
+  const existingMap = document.getElementById('location-map');
+  const preserveMap = state.screen === 'create'
+    && existingMap
+    && LocationMap.isInitialized();
+  if (!preserveMap) LocationMap.destroy();
 
   let body = '';
   if (!user) {
@@ -137,7 +203,17 @@ function render() {
   // e um MediaStream ativos), um render() disparado por outro motivo (ex.:
   // o toast expirando) não deve destruir esse elemento no meio da captura.
   app.innerHTML = body + toastHTML();
-  if (state.screen === 'create') initializeLocationMap();
+  if (preserveMap) {
+    const mapPlaceholder = document.getElementById('location-map');
+    if (mapPlaceholder) {
+      mapPlaceholder.replaceWith(existingMap);
+      LocationMap.resize();
+    } else {
+      LocationMap.destroy();
+    }
+  } else if (state.screen === 'create') {
+    initializeLocationMap();
+  }
 }
 
 /* ---------------- navegação ---------------- */
@@ -246,6 +322,13 @@ function authScreen() {
         <button class="${isLogin ? 'active' : ''}" data-action="auth-mode" data-mode="login">Entrar</button>
         <button class="${!isLogin ? 'active' : ''}" data-action="auth-mode" data-mode="cadastro">Criar conta</button>
       </div>
+      ${state.sessionRestoreError ? `
+        <div class="session-restore-error" role="alert">
+          <p>${escapeHTML(state.sessionRestoreError)}</p>
+          <button type="button" class="btn btn-outline btn-sm" data-action="retry-session" ${state.sessionRestoreRetrying ? 'disabled' : ''}>
+            ${state.sessionRestoreRetrying ? 'Verificando...' : 'Tentar novamente'}
+          </button>
+        </div>` : ''}
       ${isLogin ? loginForm() : registerForm()}
     </div>
   </div>`;
@@ -293,11 +376,45 @@ function registerForm() {
 
 function dashboardScreen(user) {
   const list = filteredDenuncias(user);
+  const isLoading = state.dashboardLoadStatus === 'idle' || state.dashboardLoadStatus === 'loading';
+  const isError = state.dashboardLoadStatus === 'error';
+  const countLabel = isLoading && list.length === 0
+    ? 'Carregando denúncias...'
+    : isError && list.length === 0
+      ? 'Não foi possível carregar as denúncias'
+      : `${list.length} ocorrência${list.length === 1 ? '' : 's'} encontrada${list.length === 1 ? '' : 's'}`;
+  let results;
+  if (isLoading && list.length === 0) {
+    results = `<div class="empty-state dashboard-load-state" role="status">
+      <div class="empty-icon">${ICONS.grid}</div>
+      <h3>Carregando denúncias...</h3>
+      <p>Isso pode levar alguns instantes.</p>
+    </div>`;
+  } else if (isError && list.length === 0) {
+    results = `<div class="empty-state dashboard-load-state" role="alert">
+      <div class="empty-icon">${ICONS.grid}</div>
+      <h3>Não foi possível carregar as denúncias</h3>
+      <p>${escapeHTML(state.dashboardLoadError || 'Verifique sua conexão e tente novamente.')}</p>
+      <button type="button" class="btn btn-outline btn-sm" data-action="retry-dashboard">Tentar novamente</button>
+    </div>`;
+  } else if (list.length === 0) {
+    results = emptyState('Nenhuma denúncia por aqui', 'Ajuste os filtros ou seja o primeiro a relatar um problema na sua região.');
+  } else {
+    results = `<div class="cards-grid">${list.map(d => denunciaCard(d, user)).join('')}</div>`;
+  }
+  const backgroundStatus = isError && list.length > 0
+    ? `<div class="dashboard-load-error" role="alert">
+        <span>${escapeHTML(state.dashboardLoadError || 'Não foi possível atualizar as denúncias.')}</span>
+        <button type="button" class="btn btn-outline btn-sm" data-action="retry-dashboard">Tentar novamente</button>
+      </div>`
+    : isLoading && list.length > 0
+      ? '<p class="dashboard-refreshing" role="status">Atualizando denúncias...</p>'
+      : '';
   return `
   <div class="page-head">
     <div>
       <h1>Denúncias da cidade</h1>
-      <p class="muted">${list.length} ocorrência${list.length === 1 ? '' : 's'} encontrada${list.length === 1 ? '' : 's'}</p>
+      <p class="muted">${countLabel}</p>
     </div>
     ${(user.role === 'cidadao' || user.role === 'superadmin') ? `<button class="btn btn-primary" data-action="go" data-screen="create">${ICONS.plus} Nova denúncia</button>` : ''}
   </div>
@@ -322,11 +439,8 @@ function dashboardScreen(user) {
     </select>
   </div>
 
-  ${list.length === 0 ? emptyState('Nenhuma denúncia por aqui', 'Ajuste os filtros ou seja o primeiro a relatar um problema na sua região.') : `
-    <div class="cards-grid">
-      ${list.map(d => denunciaCard(d, user)).join('')}
-    </div>
-  `}
+  ${backgroundStatus}
+  ${results}
   `;
 }
 
@@ -346,8 +460,28 @@ function filteredDenuncias(user) {
   }
   if (f.sort === 'recent') list = list.slice().sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   if (f.sort === 'old') list = list.slice().sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
-  if (f.sort === 'likes') list = list.slice().sort((a, b) => (b.likes || []).length - (a.likes || []).length);
+  if (f.sort === 'likes') list = list.slice().sort((a, b) => b.likesCount - a.likesCount);
   return list;
+}
+
+function updateDashboardResults() {
+  const user = currentUser();
+  const main = document.querySelector('.main');
+  if (!user || !main || state.screen !== 'dashboard') return;
+  if (state.dashboardLoadStatus !== 'ready') return;
+
+  const list = filteredDenuncias(user);
+  const count = main.querySelector('.page-head .muted');
+  if (count) {
+    count.textContent = `${list.length} ocorrência${list.length === 1 ? '' : 's'} encontrada${list.length === 1 ? '' : 's'}`;
+  }
+
+  const currentResults = main.querySelector('.cards-grid, .empty-state');
+  if (!currentResults) return;
+  const nextResults = list.length === 0
+    ? emptyState('Nenhuma denúncia por aqui', 'Ajuste os filtros ou seja o primeiro a relatar um problema na sua região.')
+    : `<div class="cards-grid">${list.map(d => denunciaCard(d, user)).join('')}</div>`;
+  currentResults.outerHTML = nextResults;
 }
 
 function mediaThumbHTML(media, catIcon) {
@@ -365,7 +499,7 @@ function mediaThumbHTML(media, catIcon) {
 function denunciaCard(d, user) {
   const cat = CATEGORIES[d.category];
   const st = STATUSES[d.status];
-  const liked = user && d.likes.includes(user.id);
+  const liked = user && d.likedByMe;
   return `
   <article class="card denuncia-card" data-action="go" data-screen="detail" data-id="${d.id}">
     ${mediaThumbHTML(d.media, cat.icon)}
@@ -380,7 +514,7 @@ function denunciaCard(d, user) {
       <div class="card-footer">
         <span class="card-author">por ${escapeHTML(d.authorName)} · ${timeAgo(d.createdAt)}</span>
         <span class="card-stats">
-          <button class="mini-btn ${liked ? 'liked' : ''}" data-action="like" data-id="${d.id}" title="Curtir">${liked ? ICONS.heartFill : ICONS.heart}${d.likes.length}</button>
+          <button class="mini-btn ${liked ? 'liked' : ''}" data-action="like" data-id="${d.id}" title="Curtir">${liked ? ICONS.heartFill : ICONS.heart}${d.likesCount}</button>
           <span class="mini-stat">${ICONS.comment}${d.commentsCount ?? d.comments.length}</span>
         </span>
       </div>
@@ -415,7 +549,7 @@ function emptyState(title, sub) {
 
 function createScreen(user) {
   const draft = state.draft || {};
-  const hasDraft = !!(draft.title || draft.description || draft.location || draft.category || state.pendingMedia);
+  const hasDraft = !!(draft.title || draft.description || draft.location || draft.category || draft.hasMedia || state.pendingMedia);
   return `
   <div class="page-narrow">
     <button class="back-link" data-action="go" data-screen="dashboard">${ICONS.back} Voltar ao painel</button>
@@ -426,6 +560,15 @@ function createScreen(user) {
       </div>
     </div>
     ${hasDraft ? `<div class="draft-hint">Continuando de onde você parou. <button type="button" class="link-btn" data-action="discard-draft">Descartar rascunho</button></div>` : ''}
+    ${state.draftMediaLoading ? `
+      <div class="draft-media-notice" role="status">Carregando a mídia do rascunho. Aguarde antes de publicar.</div>` : ''}
+    ${state.draftMediaError ? `
+      <div class="draft-media-notice draft-media-error" role="alert">
+        <p>Não foi possível confirmar a mídia do rascunho: ${escapeHTML(state.draftMediaError)} Tente novamente ou descarte o rascunho para prosseguir sem ela.</p>
+        <div>
+          <button type="button" class="btn btn-outline btn-sm" data-action="retry-draft-media">Tentar novamente</button>
+        </div>
+      </div>` : ''}
 
     <form data-action="submit-create" class="form card form-card">
       <label class="field">
@@ -460,9 +603,11 @@ function createScreen(user) {
       <div class="field">
         <span>Foto ou vídeo (opcional, vídeo com até 3 minutos)</span>
         ${mediaPickerHTML()}
-        <input id="media-input" type="file" accept="image/*,video/*" hidden>
+        <input id="media-input" type="file" accept="image/*,video/*" hidden ${state.draftMediaLoading ? 'disabled' : ''}>
       </div>
-      <button type="submit" class="btn btn-primary btn-block">Publicar denúncia</button>
+      <button type="submit" class="btn btn-primary btn-block" ${state.draftMediaLoading || state.draftMediaError ? 'disabled' : ''}>
+        ${state.draftMediaLoading ? 'Carregando mídia...' : state.draftMediaError ? 'Resolva a mídia do rascunho' : 'Publicar denúncia'}
+      </button>
     </form>
   </div>`;
 }
@@ -512,9 +657,10 @@ function useCurrentLocation() {
 
 function mediaPickerHTML() {
   const media = state.pendingMedia;
+  const disabled = state.draftMediaLoading ? 'disabled' : '';
   if (!media) {
     return `
-    <button type="button" class="file-drop" data-action="open-media-source">
+    <button type="button" class="file-drop" data-action="open-media-source" ${disabled}>
       <span>${ICONS.image} Adicionar foto ou vídeo</span>
     </button>`;
   }
@@ -526,7 +672,7 @@ function mediaPickerHTML() {
     ${preview}
     <div class="media-preview-actions">
       <span class="chip">${media.type === 'video' ? ICONS.video : ICONS.image} ${media.type === 'video' ? 'Vídeo' + (media.durationSeconds ? ' · ' + formatMMSS(media.durationSeconds) : '') : 'Foto'}</span>
-      <button type="button" class="btn btn-outline btn-sm" data-action="remove-media">${ICONS.trash} Remover</button>
+      <button type="button" class="btn btn-outline btn-sm" data-action="remove-media" ${disabled}>${ICONS.trash} Remover</button>
     </div>
   </div>`;
 }
@@ -539,7 +685,7 @@ function detailScreen(user) {
 
   const cat = CATEGORIES[d.category];
   const st = STATUSES[d.status];
-  const liked = d.likes.includes(user.id);
+  const liked = d.likedByMe;
   const isAuthor = d.authorId === user.id;
   const isMod = user.role === 'moderador' || user.role === 'superadmin';
   const isAdmin = user.role === 'admin' || user.role === 'superadmin';
@@ -578,7 +724,7 @@ function detailScreen(user) {
           </div>` : ''}
 
         <div class="action-row">
-          <button class="mini-btn lg ${liked ? 'liked' : ''}" data-action="like" data-id="${d.id}">${liked ? ICONS.heartFill : ICONS.heart} <span>${d.likes.length} curtidas</span></button>
+          <button class="mini-btn lg ${liked ? 'liked' : ''}" data-action="like" data-id="${d.id}">${liked ? ICONS.heartFill : ICONS.heart} <span>${d.likesCount} curtidas</span></button>
           <span class="mini-stat lg">${ICONS.comment} <span>${d.comments.length} comentários</span></span>
         </div>
 
@@ -607,13 +753,23 @@ function detailScreen(user) {
 /* comentários em árvore, com respostas aninhadas */
 
 function renderComments(d, user, isMod) {
-  const roots = d.comments.filter(c => !c.parentId).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+  const commentsByParent = new Map();
+  for (const comment of d.comments) {
+    const parentId = comment.parentId || null;
+    if (!commentsByParent.has(parentId)) commentsByParent.set(parentId, []);
+    commentsByParent.get(parentId).push(comment);
+  }
+  for (const comments of commentsByParent.values()) {
+    comments.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+  }
+
+  const roots = commentsByParent.get(null) || [];
   if (roots.length === 0) return '<p class="muted">Seja o primeiro a comentar.</p>';
-  return roots.map(c => renderCommentNode(c, d, isMod, 0)).join('');
+  return roots.map(c => renderCommentNode(c, d, commentsByParent, isMod, 0)).join('');
 }
 
-function renderCommentNode(c, d, isMod, depth) {
-  const children = d.comments.filter(x => x.parentId === c.id).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+function renderCommentNode(c, d, commentsByParent, isMod, depth) {
+  const children = commentsByParent.get(c.id) || [];
   const indent = Math.min(depth, 4) * 26;
   const replying = state.replyingTo === c.id;
   return `
@@ -634,7 +790,7 @@ function renderCommentNode(c, d, isMod, depth) {
         <input type="text" name="text" placeholder="Responder a ${escapeHTML(c.authorName)}..." maxlength="300" required autofocus>
         <button type="submit" class="btn btn-primary btn-sm">Enviar</button>
       </form>` : ''}
-    ${children.map(ch => renderCommentNode(ch, d, isMod, depth + 1)).join('')}
+    ${children.map(ch => renderCommentNode(ch, d, commentsByParent, isMod, depth + 1)).join('')}
   </div>`;
 }
 
@@ -695,7 +851,7 @@ function profileScreen(user) {
 
     ${state.pendingProfilePhoto ? `
       <div class="profile-photo-review card">
-        <img src="${escapeHTML(state.pendingProfilePhoto)}" alt="Prévia da nova foto de perfil">
+        <img src="${escapeHTML(state.pendingProfilePhoto.url)}" alt="Prévia da nova foto de perfil">
         <div>
           <p>Confirme a foto capturada para salvar no perfil.</p>
           <button type="button" class="btn btn-primary btn-sm" data-action="save-profile-photo">Salvar foto</button>
@@ -1015,8 +1171,12 @@ async function finishRecording() {
 
   const result = await Camera.stopRecording();
   if (result && result.blob && result.blob.size > 0) {
-    const dataUrl = await blobToBase64(result.blob);
-    finalizeCameraCapture({ type: 'video', dataUrl, durationSeconds: result.duration });
+    finalizeCameraCapture({
+      type: 'video',
+      blob: result.blob,
+      filename: 'camera-video.webm',
+      durationSeconds: result.duration,
+    });
   }
 }
 
@@ -1031,9 +1191,23 @@ function finalizeCameraCapture(result) {
 /* ---------------- rascunho: mídia e campos do formulário ---------------- */
 
 function setDraftMedia(media) {
+  draftMediaRequestId += 1;
+  state.draftMediaLoading = false;
+  state.draftMediaError = null;
+  const previousMedia = state.pendingMedia;
+  if (previousMedia?.url?.startsWith('blob:') && previousMedia.url !== media?.url) {
+    URL.revokeObjectURL(previousMedia.url);
+  }
+  if (media?.blob && !media.url) media.url = URL.createObjectURL(media.blob);
   state.pendingMedia = media;
   const user = currentUser();
-  if (user) { state.draft = { ...state.draft, media }; saveDraft(user.id, state.draft); }
+  if (user) {
+    state.draft = { ...state.draft, media, hasMedia: !!media };
+    saveDraft(user.id, state.draft);
+    saveDraftMedia(user.id, media).catch(error => {
+      showToast(`Não foi possível salvar a mídia do rascunho: ${error.message}`, 'error');
+    });
+  }
   render();
 }
 
@@ -1074,9 +1248,13 @@ function handleMediaFileSelect(input) {
 }
 
 function readFileAsMedia(file, type, durationSeconds) {
-  const reader = new FileReader();
-  reader.onload = () => setDraftMedia({ type, url: reader.result, durationSeconds });
-  reader.readAsDataURL(file);
+  setDraftMedia({
+    type,
+    blob: file,
+    filename: file.name,
+    url: URL.createObjectURL(file),
+    durationSeconds,
+  });
 }
 
 async function handleProfilePhotoFileSelect(input) {
@@ -1089,16 +1267,16 @@ async function handleProfilePhotoFileSelect(input) {
     return;
   }
 
-  const reader = new FileReader();
-  reader.onload = async () => {
-    const user = currentUser();
-    if (!user) return;
-    const result = await updateUserPhoto(user.id, reader.result);
-    if (!result.ok) return showToast(result.msg, 'error');
-    render();
-    showToast('Foto de perfil atualizada!', 'success');
-  };
-  reader.readAsDataURL(file);
+  const user = currentUser();
+  if (!user) return;
+  const result = await updateUserPhoto(user.id, {
+    type: 'photo',
+    blob: file,
+    filename: file.name,
+  });
+  if (!result.ok) return showToast(result.msg, 'error');
+  render();
+  showToast('Foto de perfil atualizada!', 'success');
 }
 
 /* ---------------- delegação de eventos (em document, para alcançar o #modal-root também) ---------------- */
@@ -1169,12 +1347,30 @@ document.addEventListener('click', async (e) => {
       render();
       break;
 
+    case 'retry-session':
+      await retrySessionRestore();
+      break;
+
+    case 'retry-dashboard': {
+      const user = currentUser();
+      if (user) loadAuthenticatedDataInBackground(user.id);
+      break;
+    }
+
     case 'use-my-location':
       useCurrentLocation();
       break;
 
     case 'logout':
+      authActionVersion += 1;
       logout();
+      dashboardLoadRequestId += 1;
+      state.dashboardLoadStatus = 'idle';
+      state.dashboardLoadError = null;
+      state.sessionRestoreError = null;
+      if (state.pendingMedia?.url?.startsWith('blob:')) URL.revokeObjectURL(state.pendingMedia.url);
+      state.pendingMedia = null;
+      state.draft = null;
       state.screen = 'auth';
       render();
       showToast('Você saiu da sua conta.', 'success');
@@ -1182,9 +1378,18 @@ document.addEventListener('click', async (e) => {
 
     case 'like':
       {
-      const result = await toggleLike(el.dataset.id);
-      if (!result.ok) showToast(result.msg, 'error');
-      render();
+      const id = el.dataset.id;
+      if (state.pendingLikes.has(id)) break;
+      state.pendingLikes.add(id);
+      el.disabled = true;
+      try {
+        const result = await toggleLike(id);
+        if (!result.ok) showToast(result.msg, 'error');
+        render();
+      } finally {
+        state.pendingLikes.delete(id);
+        if (el.isConnected) el.disabled = false;
+      }
       break;
       }
 
@@ -1258,12 +1463,20 @@ document.addEventListener('click', async (e) => {
     case 'discard-draft': {
       const u = currentUser();
       if (u) clearDraft(u.id);
+      draftMediaRequestId += 1;
+      state.draftMediaLoading = false;
+      state.draftMediaError = null;
+      if (state.pendingMedia?.url?.startsWith('blob:')) URL.revokeObjectURL(state.pendingMedia.url);
       state.draft = {};
       state.pendingMedia = null;
       render();
       showToast('Rascunho descartado.', 'success');
       break;
     }
+
+    case 'retry-draft-media':
+      retryDraftMediaHydration();
+      break;
 
     case 'open-create-user':
       createUserModal();
@@ -1275,6 +1488,7 @@ document.addEventListener('click', async (e) => {
 
     /* ---- mídia da denúncia ---- */
     case 'open-media-source':
+      if (state.draftMediaLoading) break;
       openPhotoSourceModal({
         title: 'Adicionar foto ou vídeo',
         allowVideo: true,
@@ -1284,7 +1498,9 @@ document.addEventListener('click', async (e) => {
           title: 'Capturar mídia da denúncia',
           onDone: (res) => setDraftMedia({
             type: res.type,
-            url: res.dataUrl,
+            blob: res.blob,
+            filename: res.filename,
+            url: URL.createObjectURL(res.blob),
             durationSeconds: res.durationSeconds || null
           }),
         }),
@@ -1292,6 +1508,7 @@ document.addEventListener('click', async (e) => {
       break;
 
     case 'remove-media':
+      if (state.draftMediaLoading) break;
       setDraftMedia(null);
       break;
 
@@ -1309,7 +1526,12 @@ document.addEventListener('click', async (e) => {
           allowVideo: false,
           title: 'Tirar foto de perfil',
           onDone: (res) => {
-            state.pendingProfilePhoto = res.dataUrl;
+            state.pendingProfilePhoto = {
+              type: 'photo',
+              blob: res.blob,
+              filename: res.filename,
+              url: URL.createObjectURL(res.blob),
+            };
             render();
             showToast('Foto capturada. Confirme para salvar.', 'success');
           },
@@ -1349,8 +1571,8 @@ document.addEventListener('click', async (e) => {
     case 'camera-capture-photo': {
       const videoEl = document.getElementById('camera-preview');
       try {
-        const dataUrl = Camera.capturePhoto(videoEl);
-        finalizeCameraCapture({ type: 'photo', dataUrl });
+        const blob = await Camera.capturePhoto(videoEl);
+        finalizeCameraCapture({ type: 'photo', blob, filename: 'camera-photo.jpg' });
       } catch (error) {
         showToast(error.message, 'error');
       }
@@ -1362,6 +1584,7 @@ document.addEventListener('click', async (e) => {
       if (!user || !state.pendingProfilePhoto) return;
       const result = await updateUserPhoto(user.id, state.pendingProfilePhoto);
       if (!result.ok) return showToast(result.msg, 'error');
+      if (state.pendingProfilePhoto.url?.startsWith('blob:')) URL.revokeObjectURL(state.pendingProfilePhoto.url);
       state.pendingProfilePhoto = null;
       render();
       showToast('Foto de perfil atualizada!', 'success');
@@ -1369,6 +1592,7 @@ document.addEventListener('click', async (e) => {
     }
 
     case 'discard-profile-photo':
+      if (state.pendingProfilePhoto?.url?.startsWith('blob:')) URL.revokeObjectURL(state.pendingProfilePhoto.url);
       state.pendingProfilePhoto = null;
       render();
       break;
@@ -1436,14 +1660,17 @@ document.addEventListener('input', (e) => {
 
   if (e.target.dataset.action === 'filter-search') {
     state.filters.search = e.target.value;
-    render();
-    focusSearchEnd();
+    clearTimeout(dashboardSearchTimer);
+    dashboardSearchTimer = setTimeout(updateDashboardResults, 160);
   }
 
   if (e.target.dataset.action === 'admin-filter-search') {
     state.adminFilters.search = e.target.value;
-    render();
-    focusSearchEnd(true);
+    clearTimeout(adminSearchTimer);
+    adminSearchTimer = setTimeout(() => {
+      render();
+      focusSearchEnd(true);
+    }, 160);
   }
 
   // salva o rascunho da denúncia silenciosamente, sem re-renderizar (preserva o foco/cursor)
@@ -1467,24 +1694,109 @@ function focusSearchEnd(isAdmin) {
 }
 
 function loadAuthenticatedDataInBackground(userId) {
-  refreshAuthenticatedData().then(() => {
-    if (currentUser()?.id === userId) render();
-  }).catch((error) => {
-    if (currentUser()?.id === userId) {
-      showToast(`Sessão iniciada, mas não foi possível carregar todos os dados: ${error.message}`, 'error');
-    }
+  if (!userId || currentUser()?.id !== userId) return;
+  const requestId = ++dashboardLoadRequestId;
+  state.dashboardLoadStatus = 'loading';
+  state.dashboardLoadError = null;
+  render();
+  return refreshAuthenticatedData().then(() => {
+    if (requestId !== dashboardLoadRequestId || currentUser()?.id !== userId) return;
+    state.dashboardLoadStatus = 'ready';
+    state.dashboardLoadError = null;
+    render();
+  }).catch(error => {
+    if (requestId !== dashboardLoadRequestId || currentUser()?.id !== userId) return;
+    state.dashboardLoadStatus = 'error';
+    state.dashboardLoadError = error.message || 'Verifique sua conexão e tente novamente.';
+    render();
   });
 }
+
+function resetDashboardLoadState() {
+  dashboardLoadRequestId += 1;
+  state.dashboardLoadStatus = 'idle';
+  state.dashboardLoadError = null;
+}
+
+function handleSessionExpired() {
+  if (!currentUser()) return;
+  logout();
+  resetDashboardLoadState();
+  draftMediaRequestId += 1;
+  state.draftMediaLoading = false;
+  state.draftMediaError = null;
+  if (state.pendingMedia?.url?.startsWith('blob:')) URL.revokeObjectURL(state.pendingMedia.url);
+  if (state.pendingProfilePhoto?.url?.startsWith('blob:')) URL.revokeObjectURL(state.pendingProfilePhoto.url);
+  state.pendingMedia = null;
+  state.pendingProfilePhoto = null;
+  state.draft = null;
+  state.sessionRestoreError = null;
+  state.sessionRestoreRetrying = false;
+  state.screen = 'auth';
+  state.authMode = 'login';
+  render();
+  showToast('Sua sessão expirou. Entre novamente.', 'error');
+}
+
+function sessionRestoreMessage(error) {
+  if (error?.kind === 'timeout') return 'A verificação da sessão demorou demais. Sua sessão foi preservada; tente novamente.';
+  if (error?.kind === 'network' || error?.kind === 'server') return 'Não foi possível verificar sua sessão por uma falha temporária. Sua sessão foi preservada; tente novamente.';
+  return 'Não foi possível confirmar sua sessão. Sua sessão foi preservada; tente novamente.';
+}
+
+async function retrySessionRestore() {
+  if (state.sessionRestoreRetrying) return;
+  const attemptVersion = ++authActionVersion;
+  state.sessionRestoreRetrying = true;
+  render();
+  const result = await initializeData();
+  if (attemptVersion !== authActionVersion) return;
+  state.sessionRestoreRetrying = false;
+  if (result.status === 'authenticated' && currentUser()) {
+    state.sessionRestoreError = null;
+    state.screen = 'dashboard';
+    loadAuthenticatedDataInBackground(currentUser().id);
+    return;
+  }
+  if (result.status === 'indeterminate') {
+    state.sessionRestoreError = sessionRestoreMessage(result.error);
+    render();
+    return;
+  }
+  state.sessionRestoreError = null;
+  state.screen = 'auth';
+  render();
+  showToast('Sua sessão não é mais válida. Entre novamente.', 'error');
+}
+
+window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
 
 document.addEventListener('submit', async (e) => {
   const form = e.target.closest('form[data-action]');
   if (!form) return;
 
   e.preventDefault();
-
   const action = form.dataset.action;
+  if (action === 'submit-create') {
+    if (state.draftMediaLoading) {
+      showToast('Aguarde a conclusão do carregamento da mídia do rascunho.', 'error');
+      return;
+    }
+    if (state.draftMediaError) {
+      showToast('Tente carregar a mídia novamente ou escolha continuar sem ela.', 'error');
+      return;
+    }
+    if (state.draft?.hasMedia && !state.pendingMedia) {
+      showToast('A mídia selecionada não foi carregada. Tente novamente antes de publicar.', 'error');
+      return;
+    }
+  }
+  if (pendingFormSubmissions.has(form)) return;
+  pendingFormSubmissions.add(form);
+
   const data = Object.fromEntries(new FormData(form).entries());
 
+  try {
   switch (action) {
     case 'submit-login': {
       if (form.dataset.submitting === 'true') break;
@@ -1502,6 +1814,9 @@ document.addEventListener('submit', async (e) => {
           showToast(res.msg, 'error');
           break;
         }
+        authActionVersion += 1;
+        state.sessionRestoreError = null;
+        state.sessionRestoreRetrying = false;
         state.screen = 'dashboard';
         render();
         showToast(`Bem-vindo, ${res.user.name.split(' ')[0]}!`, 'success');
@@ -1536,12 +1851,18 @@ document.addEventListener('submit', async (e) => {
           break;
         }
         if (res.needsLogin) {
+          authActionVersion += 1;
+          state.sessionRestoreError = null;
+          state.sessionRestoreRetrying = false;
           state.screen = 'auth';
           state.authMode = 'login';
           render();
           showToast('Conta criada. Entre com seu e-mail e senha.', 'success');
           break;
         }
+        authActionVersion += 1;
+        state.sessionRestoreError = null;
+        state.sessionRestoreRetrying = false;
         state.screen = 'dashboard';
         render();
         showToast('Conta criada com sucesso!', 'success');
@@ -1573,9 +1894,11 @@ document.addEventListener('submit', async (e) => {
       if (u) clearDraft(u.id);
 
       state.draft = null;
+      if (state.pendingMedia?.url?.startsWith('blob:')) URL.revokeObjectURL(state.pendingMedia.url);
       state.pendingMedia = null;
+      state.draftMediaLoading = false;
+      state.draftMediaError = null;
 
-      await refreshDenuncia(res.denuncia.id);
       go('detail', { selectedId: res.denuncia.id });
       showToast('Denúncia publicada!', 'success');
       break;
@@ -1638,13 +1961,26 @@ document.addEventListener('submit', async (e) => {
     default:
       break;
   }
+  } finally {
+    pendingFormSubmissions.delete(form);
+  }
 });
 
 /* ---------------- inicialização ---------------- */
 
 render();
 (async function bootstrap() {
+  const attemptVersion = authActionVersion;
   const restored = await initializeData();
-  state.screen = restored ? 'dashboard' : 'auth';
+  if (attemptVersion !== authActionVersion) return;
+  state.screen = restored.status === 'authenticated' ? 'dashboard' : 'auth';
+  if (restored.status === 'indeterminate') {
+    state.sessionRestoreError = sessionRestoreMessage(restored.error);
+  } else {
+    state.sessionRestoreError = null;
+  }
   render();
+  if (restored.status === 'authenticated' && currentUser()) {
+    loadAuthenticatedDataInBackground(currentUser().id);
+  }
 })();

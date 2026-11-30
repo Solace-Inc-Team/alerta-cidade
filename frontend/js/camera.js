@@ -72,7 +72,12 @@ const Camera = (() => {
     canvas.width = videoEl.videoWidth;
     canvas.height = videoEl.videoHeight;
     canvas.getContext('2d').drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.85);
+    return new Promise((resolve, reject) => {
+      canvas.toBlob(blob => {
+        if (blob) resolve(blob);
+        else reject(new Error('Não foi possível processar a foto capturada.'));
+      }, 'image/jpeg', 0.85);
+    });
   }
 
   function pickMimeType() {
@@ -115,15 +120,6 @@ const Camera = (() => {
 
   return { isSupported, start, stop, capturePhoto, startRecording, stopRecording, MAX_VIDEO_SECONDS };
 })();
-
-function blobToBase64(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
-}
 
 function formatMMSS(totalSeconds) {
   const m = Math.floor(totalSeconds / 60).toString().padStart(2, '0');

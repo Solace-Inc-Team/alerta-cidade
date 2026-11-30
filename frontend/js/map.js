@@ -90,5 +90,13 @@ const LocationMap = (() => {
     onSelect = null;
   }
 
-  return { init, useCurrentLocation, destroy };
+  function resize() {
+    if (map) map.invalidateSize();
+  }
+
+  function isInitialized() {
+    return !!map;
+  }
+
+  return { init, useCurrentLocation, destroy, resize, isInitialized };
 })();

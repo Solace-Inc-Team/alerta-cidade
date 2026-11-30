@@ -23,6 +23,9 @@ const ROLE_LABELS = {
 
 const DRAFT_TTL_MS = 30 * 60 * 1000;
 const DRAFT_PREFIX = 'ac_draft_';
+const DRAFT_MEDIA_DB = 'alertacidade-drafts';
+const DRAFT_MEDIA_STORE = 'media';
+let draftMediaDbPromise;
 ['ac_users', 'ac_denuncias', 'ac_session', 'ac_notifications', 'ac_current_user', 'ac_access_token']
   .forEach(key => localStorage.removeItem(key));
 let usersCache = [];
@@ -30,6 +33,7 @@ let denunciasCache = [];
 let notificationsCache = [];
 let signedInUser = null;
 let usersLoaded = false;
+let sessionVersion = 0;
 
 function formatDate(iso) {
   const date = new Date(iso);
@@ -87,11 +91,8 @@ function normalizeComment(comment) {
 function normalizeDenuncia(raw, comments) {
   const author = raw.author || {};
   const media = raw.media || null;
-  const count = Number(raw.likesCount || 0);
+  const likesCount = Number(raw.likesCount || 0);
   const liked = !!raw.likedByMe;
-  const likes = Array.from({ length: count }, (_, index) =>
-    liked && index === 0 ? (signedInUser && signedInUser.id) || 'me' : `like-${index}`
-  );
   return {
     id: raw.id,
     title: raw.title,
@@ -113,7 +114,7 @@ function normalizeDenuncia(raw, comments) {
       type: toUiEnum(media.type),
       url: apiAssetUrl(media.url),
     } : null,
-    likes,
+    likesCount,
     likedByMe: liked,
     comments: (comments || []).map(normalizeComment),
     commentsCount: raw.commentsCount || (comments || []).length,
@@ -155,13 +156,17 @@ function unreadCountFor(userId) {
 }
 
 async function refreshDenuncias() {
+  const requestVersion = sessionVersion;
   const rows = await apiGetDenuncias();
+  if (requestVersion !== sessionVersion) return denunciasCache;
   denunciasCache = rows.map(row => normalizeDenuncia(row));
   return denunciasCache;
 }
 
 async function refreshDenuncia(id) {
+  const requestVersion = sessionVersion;
   const { denuncia, comments } = await apiGetDenuncia(id);
+  if (requestVersion !== sessionVersion) return null;
   const normalized = normalizeDenuncia(denuncia, comments || []);
   const index = denunciasCache.findIndex(item => item.id === id);
   if (index < 0) denunciasCache.unshift(normalized);
@@ -174,7 +179,9 @@ async function refreshNotifications() {
     notificationsCache = [];
     return [];
   }
+  const requestVersion = sessionVersion;
   const data = await apiGetNotifications();
+  if (requestVersion !== sessionVersion) return notificationsCache;
   notificationsCache = (data.notifications || []).map(item => ({
     ...item,
     userId: item.userId || item.user_id,
@@ -185,7 +192,9 @@ async function refreshNotifications() {
 }
 
 async function refreshUsers() {
+  const requestVersion = sessionVersion;
   const data = await apiGetUsers();
+  if (requestVersion !== sessionVersion) return usersCache;
   usersCache = (data.users || []).map(normalizeUser);
   usersLoaded = true;
   return usersCache;
@@ -193,26 +202,47 @@ async function refreshUsers() {
 
 async function refreshAuthenticatedData() {
   if (!signedInUser) return;
+  const requestVersion = sessionVersion;
   const tasks = [refreshDenuncias(), refreshNotifications()];
   if (signedInUser.role === 'superadmin') tasks.push(refreshUsers());
   await Promise.all(tasks);
+  if (requestVersion !== sessionVersion) return;
 }
 
 async function initializeData() {
-  if (!getAccessToken()) return false;
+  const token = getAccessToken();
+  if (!token) {
+    if (signedInUser) logout();
+    return { status: 'unauthenticated' };
+  }
+  const requestVersion = sessionVersion;
   try {
     const data = await apiMe();
-    signedInUser = normalizeUser(data.user);
-    await Promise.all([refreshDenuncias(), refreshNotifications()]);
-    if (signedInUser.role === 'superadmin') await refreshUsers();
-    return true;
+    if (requestVersion !== sessionVersion || getAccessToken() !== token) {
+      return { status: signedInUser ? 'authenticated' : 'unauthenticated' };
+    }
+    const user = normalizeUser(data?.user);
+    if (!user) {
+      return { status: 'indeterminate', error: new Error('A API retornou dados inválidos para a sessão.') };
+    }
+    signedInUser = user;
+    sessionVersion += 1;
+    return { status: 'authenticated', user };
   } catch (error) {
+    if (requestVersion !== sessionVersion || getAccessToken() !== token) {
+      return { status: signedInUser ? 'authenticated' : 'unauthenticated' };
+    }
+    if (error?.status !== 401 && error?.kind !== 'unauthorized') {
+      return { status: 'indeterminate', error };
+    }
     apiLogout();
     signedInUser = null;
     usersCache = [];
     denunciasCache = [];
     notificationsCache = [];
-    return false;
+    usersLoaded = false;
+    sessionVersion += 1;
+    return { status: 'unauthenticated', error };
   }
 }
 
@@ -235,11 +265,105 @@ function getDraft(userId) {
 }
 
 function saveDraft(userId, draft) {
-  localStorage.setItem(draftKey(userId), JSON.stringify({ ...draft, savedAt: Date.now() }));
+  const { media, ...fields } = draft;
+  const legacyMedia = media?.url?.startsWith('data:') ? { media } : {};
+  localStorage.setItem(draftKey(userId), JSON.stringify({
+    ...fields,
+    hasMedia: Object.prototype.hasOwnProperty.call(draft, 'media')
+      ? !!media
+      : fields.hasMedia === true,
+    ...legacyMedia,
+    savedAt: Date.now(),
+  }));
 }
 
 function clearDraft(userId) {
   localStorage.removeItem(draftKey(userId));
+  saveDraftMedia(userId, null).catch(error => console.error('Não foi possível limpar a mídia do rascunho:', error));
+}
+
+function openDraftMediaDb() {
+  if (!draftMediaDbPromise) {
+    if (!window.indexedDB) {
+      return Promise.reject(new Error('Este navegador não oferece armazenamento de mídia para rascunhos.'));
+    }
+    const openingPromise = new Promise((resolve, reject) => {
+      const request = indexedDB.open(DRAFT_MEDIA_DB, 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore(DRAFT_MEDIA_STORE);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error('Não foi possível abrir o armazenamento de rascunhos.'));
+    });
+    const retryablePromise = openingPromise.catch(error => {
+      if (draftMediaDbPromise === retryablePromise) draftMediaDbPromise = undefined;
+      throw error;
+    });
+    draftMediaDbPromise = retryablePromise;
+  }
+  return draftMediaDbPromise;
+}
+
+function readDraftMedia(userId) {
+  return openDraftMediaDb().then(db => new Promise((resolve, reject) => {
+    const request = db.transaction(DRAFT_MEDIA_STORE, 'readonly')
+      .objectStore(DRAFT_MEDIA_STORE)
+      .get(userId);
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(request.error || new Error('Não foi possível ler a mídia do rascunho.'));
+  }));
+}
+
+function saveDraftMedia(userId, media) {
+  return openDraftMediaDb().then(db => new Promise((resolve, reject) => {
+    const transaction = db.transaction(DRAFT_MEDIA_STORE, 'readwrite');
+    const store = transaction.objectStore(DRAFT_MEDIA_STORE);
+    if (media && media.blob) {
+      store.put({
+        blob: media.blob,
+        type: media.type,
+        filename: media.filename || '',
+        durationSeconds: media.durationSeconds || null,
+      }, userId);
+    } else {
+      store.delete(userId);
+    }
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error || new Error('Não foi possível salvar a mídia do rascunho.'));
+    transaction.onabort = () => reject(transaction.error || new Error('O salvamento da mídia do rascunho foi cancelado.'));
+  }));
+}
+
+async function loadDraftMedia(userId, legacyMedia) {
+  let storedMedia = await readDraftMedia(userId);
+  if (!storedMedia && legacyMedia?.url?.startsWith('data:')) {
+    const response = await fetch(legacyMedia.url);
+    if (!response.ok) throw new Error('Não foi possível recuperar a mídia do rascunho antigo.');
+    const blob = await response.blob();
+    storedMedia = {
+      blob,
+      type: legacyMedia.type,
+      filename: legacyMedia.filename || '',
+      durationSeconds: legacyMedia.durationSeconds || null,
+    };
+    await saveDraftMedia(userId, storedMedia);
+    clearLegacyDraftMedia(userId, legacyMedia.url);
+  }
+
+  if (!storedMedia) return null;
+  return {
+    ...storedMedia,
+    url: URL.createObjectURL(storedMedia.blob),
+  };
+}
+
+function clearLegacyDraftMedia(userId, legacyMediaUrl) {
+  const key = draftKey(userId);
+  const draft = JSON.parse(localStorage.getItem(key) || 'null');
+  if (!draft || draft.media?.url !== legacyMediaUrl) return;
+  delete draft.media;
+  draft.hasMedia = true;
+  localStorage.setItem(key, JSON.stringify(draft));
 }
 
 function validationError(message) {
@@ -256,10 +380,12 @@ async function registerCitizen({ name, email, password }) {
     if (!result.token) {
       signedInUser = null;
       usersCache = [];
+      sessionVersion += 1;
       return { ok: true, needsLogin: true, user: normalizeUser(result.user) };
     }
     signedInUser = normalizeUser(result.user);
     usersCache = [signedInUser];
+    sessionVersion += 1;
     return { ok: true, user: signedInUser };
   } catch (error) {
     return validationError(error.message);
@@ -273,6 +399,7 @@ async function login({ email, password }) {
     const result = await apiLogin({ email, password });
     signedInUser = normalizeUser(result.user);
     usersCache = [signedInUser];
+    sessionVersion += 1;
     return { ok: true, user: signedInUser };
   } catch (error) {
     return validationError(error.message);
@@ -286,6 +413,7 @@ function logout() {
   denunciasCache = [];
   notificationsCache = [];
   usersLoaded = false;
+  sessionVersion += 1;
 }
 
 async function createUserByAdmin({ name, email, password, role }) {
@@ -365,8 +493,12 @@ async function createDenuncia({ title, description, category, location, latitude
 
 async function toggleLike(id) {
   try {
-    await apiLikeDenuncia(id);
-    await refreshDenuncia(id);
+    const result = await apiLikeDenuncia(id);
+    const denuncia = getDenunciaById(id);
+    if (denuncia) {
+      denuncia.likesCount = result.likesCount;
+      denuncia.likedByMe = !!result.liked;
+    }
     return { ok: true };
   } catch (error) {
     return validationError(error.message);
@@ -377,8 +509,7 @@ async function addComment(id, text, parentId) {
   if (!text.trim()) return validationError('Escreva um comentário.');
   try {
     await apiCreateComment(id, text.trim(), parentId);
-    await refreshDenuncia(id);
-    await refreshNotifications();
+    await Promise.all([refreshDenuncia(id), refreshNotifications()]);
     return { ok: true };
   } catch (error) {
     return validationError(error.message);
