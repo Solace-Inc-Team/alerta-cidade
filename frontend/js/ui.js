@@ -9,7 +9,6 @@ const state = {
   screen: 'auth',          // auth | dashboard | create | detail | profile | admin
   authMode: 'login',       // login | cadastro
   registrationPendingEmail: null,
-  googleOAuthEnabled: false,
   selectedId: null,
   filters: { category: 'all', status: 'all', sort: 'recent', search: '' },
   adminFilters: { role: 'all', search: '' },
@@ -370,7 +369,6 @@ function loginForm() {
       </div>
     </div>
     <button type="submit" class="btn btn-primary btn-block">Entrar</button>
-    <button type="button" class="btn btn-outline btn-block" data-action="google-login" ${state.googleOAuthEnabled ? '' : 'hidden'}>Continuar com Google</button>
   </form>`;
 }
 
@@ -395,8 +393,6 @@ function registerForm() {
       </div>
     </div>
     <button type="submit" class="btn btn-primary btn-block">Criar conta</button>
-    <button type="button" class="link-btn" data-action="resend-confirmation">Não recebeu o e-mail? Reenviar confirmação</button>
-    <button type="button" class="btn btn-outline btn-block" data-action="google-login" ${state.googleOAuthEnabled ? '' : 'hidden'}>Cadastrar com Google</button>
   </form>`;
 }
 
@@ -1410,18 +1406,6 @@ document.addEventListener('click', async (e) => {
       break;
     }
 
-    case 'google-login':
-      if (typeof window.startGoogleOAuth !== 'function') {
-        showToast('A autenticação Google ainda não está disponível neste ambiente.', 'error');
-        break;
-      }
-      try {
-        await window.startGoogleOAuth();
-      } catch (error) {
-        showToast(error.message || 'Não foi possível iniciar o login Google.', 'error');
-      }
-      break;
-
     case 'resend-confirmation': {
       const form = el.closest('form');
       const originalLabel = el.textContent;
@@ -1893,12 +1877,6 @@ async function retrySessionRestore() {
 }
 
 window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
-window.addEventListener('alertacidade:auth-config-ready', event => {
-  state.googleOAuthEnabled = event.detail?.googleOAuthEnabled === true;
-  document.querySelectorAll('[data-action="google-login"]').forEach(button => {
-    button.hidden = !state.googleOAuthEnabled;
-  });
-});
 window.addEventListener('alertacidade:auth-session-ready', async () => {
   state.registrationPendingEmail = null;
   authActionVersion += 1;

@@ -17,22 +17,12 @@ function hasSupabaseBrowserSessionMarker() {
   return getSupabaseBrowserSessionMarker() === true;
 }
 
-function isNativeApp() {
-  return !!window.Capacitor?.isNativePlatform?.();
-}
-
 function loadClientConfig() {
   if (!clientConfigPromise) {
     clientConfigPromise = Promise.resolve()
       .then(() => window.apiClientAuthConfig())
       .then(config => {
         clientConfig = config;
-        window.dispatchEvent(new CustomEvent('alertacidade:auth-config-ready', {
-          detail: {
-            googleOAuthEnabled: config.googleOAuthEnabled === true
-              && !!config.redirectUrl,
-          },
-        }));
         return config;
       })
       .catch(error => {
@@ -170,29 +160,6 @@ async function processAuthCallback() {
     dispatchAuthCallbackError(callbackError.message);
   }
 }
-
-window.startGoogleOAuth = async function startGoogleOAuth() {
-  if (isNativeApp()) {
-    throw new Error('O retorno Google no aplicativo Android ainda precisa ser configurado.');
-  }
-
-  const client = await getClient();
-  if (!clientConfig.googleOAuthEnabled) {
-    throw new Error('O login Google ainda não foi habilitado para este ambiente.');
-  }
-  if (!clientConfig.redirectUrl) {
-    throw new Error('A URL de retorno Google ainda não está configurada.');
-  }
-
-  const { error } = await client.auth.signInWithOAuth({
-    provider: 'google',
-    options: {
-      redirectTo: clientConfig.redirectUrl,
-      queryParams: { prompt: 'select_account' },
-    },
-  });
-  if (error) throw error;
-};
 
 window.getSupabaseAccessToken = async function getSupabaseAccessToken() {
   if (!hasSupabaseBrowserSessionMarker()) return null;
