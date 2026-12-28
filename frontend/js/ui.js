@@ -8,6 +8,7 @@
 const state = {
   screen: 'auth',          // auth | dashboard | create | detail | profile | admin
   authMode: 'login',       // login | cadastro
+  googleOAuthEnabled: false,
   selectedId: null,
   filters: { category: 'all', status: 'all', sort: 'recent', search: '' },
   adminFilters: { role: 'all', search: '' },
@@ -149,6 +150,8 @@ const ICONS = {
   trash: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V4h6v3m-8 0 1 13a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2l1-13"/></svg>`,
   check: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`,
   key: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="8" cy="15" r="4"/><path d="M10.5 12.5 20 3M16 7l2 2M13 10l2 2"/></svg>`,
+  eye: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.5"/></svg>`,
+  eyeOff: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18"/><path d="M10.6 6.2A11 11 0 0 1 12 6c6 0 9.5 6 9.5 6a16 16 0 0 1-2.1 2.8M6.2 6.2C3.8 8 2.5 12 2.5 12s3.5 6 9.5 6c1.2 0 2.3-.2 3.3-.6"/></svg>`,
   close: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>`,
   bell: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>`,
 };
@@ -343,11 +346,16 @@ function loginForm() {
       <span>E-mail</span>
       <input type="email" name="email" placeholder="voce@email.com" required autocomplete="username">
     </label>
-    <label class="field">
+    <div class="field">
       <span>Senha</span>
-      <input type="password" name="password" placeholder="••••••••" required autocomplete="current-password">
-    </label>
+      <div class="password-input-wrap">
+        <input type="password" name="password" placeholder="••••••••" required autocomplete="current-password">
+        <button type="button" class="password-toggle" data-action="toggle-password" aria-label="Mostrar senha" aria-pressed="false">${ICONS.eye}</button>
+      </div>
+    </div>
     <button type="submit" class="btn btn-primary btn-block">Entrar</button>
+    <button type="button" class="btn btn-outline btn-block" data-action="google-login" ${state.googleOAuthEnabled ? '' : 'hidden'}>Continuar com Google</button>
+    <button type="button" class="link-btn" data-action="resend-confirmation">Reenviar confirmação de e-mail</button>
   </form>`;
 }
 
@@ -364,11 +372,15 @@ function registerForm() {
       <span>E-mail</span>
       <input type="email" name="email" placeholder="voce@email.com" required maxlength="160" autocomplete="email">
     </label>
-    <label class="field">
+    <div class="field">
       <span>Senha</span>
-      <input type="password" name="password" placeholder="Mínimo 6 caracteres" required minlength="6">
-    </label>
+      <div class="password-input-wrap">
+        <input type="password" name="password" placeholder="Mínimo 6 caracteres" required minlength="6" autocomplete="new-password">
+        <button type="button" class="password-toggle" data-action="toggle-password" aria-label="Mostrar senha" aria-pressed="false">${ICONS.eye}</button>
+      </div>
+    </div>
     <button type="submit" class="btn btn-primary btn-block">Criar conta</button>
+    <button type="button" class="btn btn-outline btn-block" data-action="google-login" ${state.googleOAuthEnabled ? '' : 'hidden'}>Cadastrar com Google</button>
   </form>`;
 }
 
@@ -959,7 +971,13 @@ function createUserModal() {
     <form data-action="submit-create-user" class="form">
       <label class="field"><span>Nome completo</span><input type="text" name="name" required></label>
       <label class="field"><span>E-mail</span><input type="email" name="email" required></label>
-      <label class="field"><span>Senha</span><input type="password" name="password" minlength="6" required></label>
+      <div class="field">
+        <span>Senha</span>
+        <div class="password-input-wrap">
+          <input type="password" name="password" minlength="6" required autocomplete="new-password">
+          <button type="button" class="password-toggle" data-action="toggle-password" aria-label="Mostrar senha" aria-pressed="false">${ICONS.eye}</button>
+        </div>
+      </div>
       <label class="field">
         <span>Função</span>
         <select name="role" required>
@@ -983,7 +1001,13 @@ function resetPasswordModal(userId) {
     </div>
     <p class="muted">Usuário: <b>${escapeHTML(u.name)}</b> (${escapeHTML(u.email)}). A senha atual não é exibida por segurança.</p>
     <form data-action="submit-reset-password" data-id="${u.id}" class="form">
-      <label class="field"><span>Nova senha</span><input type="password" name="password" minlength="6" required autofocus></label>
+      <div class="field">
+        <span>Nova senha</span>
+        <div class="password-input-wrap">
+          <input type="password" name="password" minlength="6" required autofocus autocomplete="new-password">
+          <button type="button" class="password-toggle" data-action="toggle-password" aria-label="Mostrar senha" aria-pressed="false">${ICONS.eye}</button>
+        </div>
+      </div>
       <button type="submit" class="btn btn-primary btn-block">Salvar nova senha</button>
     </form>
   `);
@@ -1346,6 +1370,41 @@ document.addEventListener('click', async (e) => {
       state.authMode = el.dataset.mode;
       render();
       break;
+
+    case 'toggle-password': {
+      const wrap = el.closest('.password-input-wrap');
+      const input = wrap?.querySelector('input[name="password"]');
+      if (!input) break;
+      const shouldShow = input.type === 'password';
+      input.type = shouldShow ? 'text' : 'password';
+      el.setAttribute('aria-pressed', shouldShow ? 'true' : 'false');
+      el.setAttribute('aria-label', shouldShow ? 'Ocultar senha' : 'Mostrar senha');
+      el.innerHTML = shouldShow ? ICONS.eyeOff : ICONS.eye;
+      input.focus();
+      break;
+    }
+
+    case 'google-login':
+      if (typeof window.startGoogleOAuth !== 'function') {
+        showToast('A autenticação Google ainda não está disponível neste ambiente.', 'error');
+        break;
+      }
+      try {
+        await window.startGoogleOAuth();
+      } catch (error) {
+        showToast(error.message || 'Não foi possível iniciar o login Google.', 'error');
+      }
+      break;
+
+    case 'resend-confirmation': {
+      const form = el.closest('form');
+      const result = await resendConfirmation({
+        email: form?.elements.email?.value || '',
+        password: form?.elements.password?.value || '',
+      });
+      showToast(result.ok ? result.message : result.msg, result.ok ? 'success' : 'error');
+      break;
+    }
 
     case 'retry-session':
       await retrySessionRestore();
@@ -1719,8 +1778,9 @@ function resetDashboardLoadState() {
 }
 
 function handleSessionExpired() {
-  if (!currentUser()) return;
+  const hadUser = !!currentUser();
   logout();
+  if (!hadUser) return;
   resetDashboardLoadState();
   draftMediaRequestId += 1;
   state.draftMediaLoading = false;
@@ -1770,6 +1830,29 @@ async function retrySessionRestore() {
 }
 
 window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
+window.addEventListener('alertacidade:auth-config-ready', event => {
+  state.googleOAuthEnabled = event.detail?.googleOAuthEnabled === true;
+  document.querySelectorAll('[data-action="google-login"]').forEach(button => {
+    button.hidden = !state.googleOAuthEnabled;
+  });
+});
+window.addEventListener('alertacidade:auth-session-ready', async () => {
+  authActionVersion += 1;
+  const result = await initializeData();
+  if (result.status !== 'authenticated' || !currentUser()) {
+    showToast(result.error?.message || 'Não foi possível concluir a autenticação.', 'error');
+    return;
+  }
+  state.sessionRestoreError = null;
+  state.sessionRestoreRetrying = false;
+  state.screen = 'dashboard';
+  render();
+  showToast(`Bem-vindo, ${currentUser().name.split(' ')[0]}!`, 'success');
+  loadAuthenticatedDataInBackground(currentUser().id);
+});
+window.addEventListener('alertacidade:auth-callback-error', event => {
+  showToast(event.detail?.message || 'O link de autenticação não é válido ou expirou.', 'error');
+});
 
 document.addEventListener('submit', async (e) => {
   const form = e.target.closest('form[data-action]');
@@ -1850,14 +1933,14 @@ document.addEventListener('submit', async (e) => {
           showToast(res.msg, 'error');
           break;
         }
-        if (res.needsLogin) {
+        if (res.needsConfirmation) {
           authActionVersion += 1;
           state.sessionRestoreError = null;
           state.sessionRestoreRetrying = false;
           state.screen = 'auth';
           state.authMode = 'login';
           render();
-          showToast('Conta criada. Entre com seu e-mail e senha.', 'success');
+          showToast('Se o cadastro foi concluído, confira seu e-mail para confirmar a conta.', 'success');
           break;
         }
         authActionVersion += 1;

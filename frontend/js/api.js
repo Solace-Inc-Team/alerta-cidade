@@ -4,26 +4,77 @@ const TOKEN_KEY = 'ac_token';
 const SESSION_EXPIRED_EVENT = 'alertacidade:session-expired';
 const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
 const UPLOAD_REQUEST_TIMEOUT_MS = 120000;
+let inMemoryAccessToken = null;
+let supabaseSessionCleanupHandler = null;
+let pendingSupabaseSessionCleanup = false;
+
+function registerSupabaseSessionCleanupHandler(handler) {
+  if (typeof handler !== 'function') {
+    throw new TypeError('O handler de limpeza da sessão Supabase deve ser uma função.');
+  }
+
+  supabaseSessionCleanupHandler = handler;
+  if (!pendingSupabaseSessionCleanup) return;
+
+  pendingSupabaseSessionCleanup = false;
+  supabaseSessionCleanupHandler();
+}
+
+function requestSupabaseSessionCleanup() {
+  if (supabaseSessionCleanupHandler) {
+    supabaseSessionCleanupHandler();
+    return;
+  }
+  pendingSupabaseSessionCleanup = true;
+}
+
+window.registerSupabaseSessionCleanupHandler = registerSupabaseSessionCleanupHandler;
+
+try {
+  const legacyToken = localStorage.getItem(TOKEN_KEY);
+  if (legacyToken && !sessionStorage.getItem(TOKEN_KEY)) {
+    sessionStorage.setItem(TOKEN_KEY, legacyToken);
+  }
+  if (legacyToken) localStorage.removeItem(TOKEN_KEY);
+} catch {
+  // Private browsing modes may block browser storage; the in-memory session remains usable.
+}
 
 class ApiError extends Error {
-  constructor(message, { kind = 'http', status = null } = {}) {
+  constructor(message, { kind = 'http', status = null, code = null } = {}) {
     super(message);
     this.name = 'ApiError';
     this.kind = kind;
     this.status = status;
+    this.code = code;
   }
 }
 
 function getAccessToken() {
-  return localStorage.getItem(TOKEN_KEY);
+  try {
+    return sessionStorage.getItem(TOKEN_KEY) || inMemoryAccessToken;
+  } catch {
+    return inMemoryAccessToken;
+  }
 }
 
 function saveAccessToken(token) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
+  if (!token) return;
+  inMemoryAccessToken = token;
+  try {
+    sessionStorage.setItem(TOKEN_KEY, token);
+  } catch {
+    // Keep the session in memory if browser storage is unavailable.
+  }
 }
 
 function clearAccessToken() {
-  localStorage.removeItem(TOKEN_KEY);
+  inMemoryAccessToken = null;
+  try {
+    sessionStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // No persistent token exists when browser storage is unavailable.
+  }
 }
 
 function apiAssetUrl(path) {
@@ -36,10 +87,21 @@ function apiAssetUrl(path) {
 }
 
 async function apiFetch(endpoint, options = {}) {
-  const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, ...fetchOptions } = options;
-  const token = getAccessToken();
+  const {
+    timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+    skipAuth = false,
+    ...fetchOptions
+  } = options;
+  let token = skipAuth ? null : getAccessToken();
+  if (!skipAuth && typeof window.getSupabaseAccessToken === 'function') {
+    const supabaseToken = await window.getSupabaseAccessToken();
+    if (supabaseToken) {
+      token = supabaseToken;
+      saveAccessToken(token);
+    }
+  }
   const headers = new Headers(options.headers || {});
-  if (token) headers.set('Authorization', `Bearer ${token}`);
+  if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`);
 
   let body = options.body;
   if (body !== undefined && !(body instanceof FormData) && typeof body !== 'string') {
@@ -106,29 +168,54 @@ async function apiFetch(endpoint, options = {}) {
     throw new ApiError(data?.message || data?.error || data?.detail || 'Erro ao comunicar com a API.', {
       kind,
       status: response.status,
+      code: data?.details?.code || data?.code || null,
     });
   }
   return data;
 }
 
 async function apiRegister(credentials) {
-  const data = await apiFetch('/auth/register', { method: 'POST', body: credentials });
-  saveAccessToken(data.token);
-  return data;
+  return apiFetch('/auth/register', { method: 'POST', body: credentials, skipAuth: true });
 }
 
 async function apiLogin(credentials) {
-  const data = await apiFetch('/auth/login', { method: 'POST', body: credentials });
+  const data = await apiFetch('/auth/login', {
+    method: 'POST',
+    body: credentials,
+    skipAuth: true,
+  });
   saveAccessToken(data.token);
   return data;
 }
 
 function apiLogout() {
   clearAccessToken();
+  requestSupabaseSessionCleanup();
 }
 
 async function apiMe() {
   return apiFetch('/auth/me');
+}
+
+async function apiResendConfirmation(credentials) {
+  return apiFetch('/auth/resend-confirmation', {
+    method: 'POST',
+    body: credentials,
+    skipAuth: true,
+  });
+}
+
+async function apiCompleteAuthSession(token) {
+  const data = await apiFetch('/auth/session', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  saveAccessToken(token);
+  return data;
+}
+
+function apiClientAuthConfig() {
+  return apiFetch('/auth/client-config', { method: 'GET', skipAuth: true });
 }
 
 async function apiGetDenuncias() {

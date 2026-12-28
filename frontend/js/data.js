@@ -377,16 +377,10 @@ async function registerCitizen({ name, email, password }) {
   if (password.length < 6) return validationError('A senha deve ter ao menos 6 caracteres.');
   try {
     const result = await apiRegister({ name, email, password });
-    if (!result.token) {
-      signedInUser = null;
-      usersCache = [];
-      sessionVersion += 1;
-      return { ok: true, needsLogin: true, user: normalizeUser(result.user) };
-    }
-    signedInUser = normalizeUser(result.user);
-    usersCache = [signedInUser];
+    signedInUser = null;
+    usersCache = [];
     sessionVersion += 1;
-    return { ok: true, user: signedInUser };
+    return { ok: true, needsConfirmation: true, message: result.message };
   } catch (error) {
     return validationError(error.message);
   }
@@ -401,6 +395,17 @@ async function login({ email, password }) {
     usersCache = [signedInUser];
     sessionVersion += 1;
     return { ok: true, user: signedInUser };
+  } catch (error) {
+    return { ...validationError(error.message), code: error.code };
+  }
+}
+
+async function resendConfirmation({ email, password }) {
+  email = (email || '').trim().toLowerCase();
+  if (!email || !password) return validationError('Informe e-mail e senha para solicitar o reenvio.');
+  try {
+    const result = await apiResendConfirmation({ email, password });
+    return { ok: true, message: result.message };
   } catch (error) {
     return validationError(error.message);
   }
@@ -424,10 +429,12 @@ async function createUserByAdmin({ name, email, password, role }) {
   if (password.length < 6) return validationError('A senha deve ter ao menos 6 caracteres.');
   if (!['admin', 'moderador', 'superadmin'].includes(role)) return validationError('Função inválida.');
   try {
-    const { user } = await apiCreateUser({ name, email, password, role: toApiEnum(role) });
+    const { user, emailConfirmationRequired } = await apiCreateUser({
+      name, email, password, role: toApiEnum(role),
+    });
     const normalized = normalizeUser(user);
     usersCache = [normalized, ...usersCache.filter(item => item.id !== normalized.id)];
-    return { ok: true, user: normalized };
+    return { ok: true, user: normalized, emailConfirmationRequired };
   } catch (error) {
     return validationError(error.message);
   }

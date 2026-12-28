@@ -43,11 +43,11 @@ async function createUser(req, res) {
     user_metadata: { name },
   });
 
-  if (error || !data.user) {
-    if (error?.code === 'user_already_exists') {
+  if (error) {
+    if (error.code === 'user_already_exists') {
       throw ApiError.conflict('Já existe uma conta com esse e-mail.');
     }
-    throw ApiError.badRequest(error?.message || 'Não foi possível criar a conta.');
+    throw ApiError.badRequest(error.message || 'Não foi possível criar a conta.');
   }
 
   try {

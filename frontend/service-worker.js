@@ -1,10 +1,11 @@
-const CACHE_NAME = 'alertacidade-v2';
+const CACHE_NAME = 'alertacidade-v4';
 
 const STATIC_ASSETS = [
   './',
   './index.html',
   './css/style.css',
   './js/api.js',
+  './js/auth.js',
   './js/camera.js',
   './js/data.js',
   './js/map.js',

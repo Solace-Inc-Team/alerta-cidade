@@ -169,6 +169,25 @@ select { background: var(--white); border: 1.5px solid var(--gray-200); border-r
 .field textarea { resize: vertical; }
 .field input:focus-visible, .field select:focus-visible, .field textarea:focus-visible { outline: 2px solid var(--green-line); outline-offset: 1px; }
 
+.password-input-wrap { position: relative; display: flex; align-items: center; }
+.password-input-wrap input { width: 100%; padding-right: 46px; }
+.password-toggle {
+  position: absolute;
+  right: 8px;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--gray-500);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.password-toggle:hover { background: var(--gray-100); color: var(--green-dark); }
+.password-toggle:focus-visible { outline: 2px solid var(--green-line); outline-offset: 1px; }
+
 .location-picker { display: flex; flex-direction: column; gap: 8px; }
 .location-picker-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .field-label { font-size: 13px; font-weight: 700; color: var(--ink); }

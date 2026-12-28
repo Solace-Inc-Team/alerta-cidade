@@ -1,6 +1,10 @@
 const supabase = require('../config/supabase');
 const prisma = require('../config/prisma');
 const ApiError = require('../utils/ApiError');
+const {
+  hasGoogleIdentity,
+  requiresEmailVerification,
+} = require('../services/emailVerificationService');
 
 function normalizeRole(role) {
   return String(role || '').trim().toLowerCase();
@@ -23,6 +27,15 @@ async function authenticate(req, res, next) {
 
   if (error || !user) {
     throw ApiError.unauthorized('Token inválido ou expirado.');
+  }
+
+  if (requiresEmailVerification(user)) {
+    throw new ApiError(403, 'Confirme seu endereço de e-mail antes de utilizar o AlertaCidade.', {
+      code: 'EMAIL_CONFIRMATION_REQUIRED',
+    });
+  }
+  if (hasGoogleIdentity(user) && !user.email_confirmed_at) {
+    throw ApiError.forbidden('O Google não confirmou o endereço de e-mail desta conta.');
   }
 
   const profile = await prisma.user.findUnique({
