@@ -130,11 +130,15 @@ async function deleteUser(req, res) {
   const { error } = await getSupabaseAdmin().auth.admin.updateUserById(id, {
     email: `removido-${id}@example.invalid`,
     email_confirm: true,
-    password: crypto.randomBytes(48).toString('hex'),
+    password: crypto.randomBytes(32).toString('hex'),
     ban_duration: '876000h',
     user_metadata: { name: 'Conta removida', account_removed: true },
   });
   if (error) {
+    console.error('[userController.deleteUser] Falha ao bloquear conta no Supabase:', {
+      status: error.status,
+      code: error.code,
+    });
     throw new ApiError(502, 'Não foi possível bloquear a conta no serviço de autenticação.');
   }
 

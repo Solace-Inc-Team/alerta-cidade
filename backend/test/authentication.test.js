@@ -411,9 +411,9 @@ test('superadmin deletion anonymizes the profile and preserves linked content', 
   assert.equal(authUpdate.id, userId);
   assert.equal(authUpdate.attributes.email, `removido-${userId}@example.invalid`);
   assert.equal(authUpdate.attributes.email_confirm, true);
+  assert.equal(authUpdate.attributes.password.length, 64);
   assert.equal(authUpdate.attributes.ban_duration, '876000h');
   assert.equal(authUpdate.attributes.user_metadata.name, 'Conta removida');
-  assert.equal(authUpdate.attributes.password.length, 96);
   assert.deepEqual(profileUpdate.where, { id: userId });
   assert.deepEqual(profileUpdate.data, {
     name: 'Conta removida',

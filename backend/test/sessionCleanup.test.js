@@ -208,20 +208,20 @@ test('Supabase signOut failures are caught without retrying or restoring the API
   assert.ok(scenario.loggedErrors.length > 0);
 });
 
-test('auth configuration reports Google as unavailable when its feature flag is false', async () => {
+test('auth configuration remains available without exposing Google OAuth in the frontend', async () => {
   const scenario = createBootstrapScenario(async () => ({
     supabaseUrl: 'https://auth.example.test',
     publishableKey: 'test-publishable-key',
-    googleOAuthEnabled: false,
+    googleOAuthEnabled: true,
     redirectUrl: 'https://app.example.test/',
   }));
-  let googleOAuthEnabled;
-  scenario.window.addEventListener('alertacidade:auth-config-ready', event => {
-    googleOAuthEnabled = event.detail.googleOAuthEnabled;
-  });
 
   loadAuthModule(scenario.context);
   await new Promise(resolve => setImmediate(resolve));
 
-  assert.equal(googleOAuthEnabled, false);
+  assert.equal(
+    vm.runInContext('clientConfig.supabaseUrl', scenario.context),
+    'https://auth.example.test'
+  );
+  assert.equal(vm.runInContext('typeof window.startGoogleOAuth', scenario.context), 'undefined');
 });
