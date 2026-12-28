@@ -184,7 +184,19 @@ async function apiLogin(credentials) {
     body: credentials,
     skipAuth: true,
   });
-  saveAccessToken(data.token);
+  if (!data.token || !data.refreshToken || typeof window.setSupabaseBrowserSession !== 'function') {
+    throw new ApiError('Não foi possível iniciar a sessão segura. Tente novamente.', { kind: 'auth' });
+  }
+  try {
+    await window.setSupabaseBrowserSession({
+      access_token: data.token,
+      refresh_token: data.refreshToken,
+    });
+    saveAccessToken(data.token);
+  } catch (error) {
+    clearAccessToken();
+    throw error;
+  }
   return data;
 }
 
@@ -316,6 +328,10 @@ async function apiUpdateMyPhoto(photo) {
   const file = await mediaToFile(photo);
   body.append('photo', file, file.name || 'profile-photo.jpg');
   return apiFetch('/users/me/photo', { method: 'PATCH', body, timeoutMs: UPLOAD_REQUEST_TIMEOUT_MS });
+}
+
+async function apiUpdateMyProfile(profile) {
+  return apiFetch('/users/me', { method: 'PATCH', body: profile });
 }
 
 async function apiGetNotifications() {

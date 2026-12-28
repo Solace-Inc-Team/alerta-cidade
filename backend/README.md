@@ -4,10 +4,8 @@ API REST para o sistema de denúncias urbanas colaborativas. Node.js +
 Express, banco **PostgreSQL** via **Prisma ORM**, autenticação por **Supabase Auth**,
 upload de mídia (foto/vídeo) com **multer**.
 
-> Este backend é o começo da API "de verdade" para o projeto. O front-end
-> (pasta `../frontend`) hoje ainda funciona sozinho, com LocalStorage
-> simulando o backend — a integração entre os dois é o próximo passo (ver
-> "Estado atual" no README da raiz do projeto).
+> Esta API é consumida pelo front-end em `../frontend`. O navegador mantém
+> rascunhos locais; contas, perfis e denúncias são gerenciados pela API.
 
 ## Por que não SQLite
 
@@ -24,6 +22,7 @@ bastaria mudar `provider` em `prisma/schema.prisma`.
 backend/
 ├── prisma/
 │   ├── schema.prisma      # modelo de dados (fonte da verdade do banco)
+│   ├── migrations/        # alterações versionadas do schema
 │   └── seed.js             # popula o banco com contas e denúncias de teste
 ├── src/
 │   ├── config/             # variáveis de ambiente e client do Prisma
@@ -71,6 +70,12 @@ npm run dev                     # sobe com nodemon (reinicia sozinho a cada muda
 
 A API sobe em `http://localhost:3333` (ou na porta definida em `PORT`).
 
+### Migrações de banco
+
+As alterações do schema devem ser aplicadas com as migrações versionadas em
+`prisma/migrations`. Em produção, execute `npm run prisma:deploy` no ambiente
+que possui a `DATABASE_URL` do banco antes de usar os campos novos da API.
+
 ## Autenticação
 
 Cadastro e login são validados pelo Supabase Auth e devolvem um access token. Rotas protegidas esperam:
@@ -90,8 +95,9 @@ Base: `/api`
 | Método | Rota | Quem pode | Descrição |
 |---|---|---|---|
 | POST | `/auth/register` | público | Cria conta — **sempre** como CIDADAO |
-| POST | `/auth/login` | público | Login, devolve `{ token, user }` |
+| POST | `/auth/login` | público | Login, devolve `{ token, refreshToken, user }` |
 | GET  | `/auth/me` | autenticado | Perfil do usuário logado |
+| PATCH | `/users/me` | autenticado | Atualiza nome e bio do próprio perfil |
 | GET  | `/users` | SUPERADMIN | Lista usuários — `?role=` e `?search=` |
 | POST | `/users` | SUPERADMIN | Cria ADMIN, MODERADOR ou SUPERADMIN |
 | PATCH | `/users/:id/role` | SUPERADMIN | Atualiza o papel de outro usuário |

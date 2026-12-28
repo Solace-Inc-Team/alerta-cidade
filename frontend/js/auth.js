@@ -173,6 +173,37 @@ window.getSupabaseAccessToken = async function getSupabaseAccessToken() {
   return data.session?.access_token || null;
 };
 
+window.setSupabaseBrowserSession = async function setSupabaseBrowserSession(session) {
+  const client = await getClient();
+  const { error } = await client.auth.setSession({
+    access_token: session.access_token,
+    refresh_token: session.refresh_token,
+  });
+  if (error) throw error;
+  try {
+    sessionStorage.setItem('ac_supabase_session', 'true');
+  } catch {
+    console.warn('A sessão Supabase não poderá ser renovada após recarregar a página.');
+  }
+};
+
+window.requestSupabaseEmailChange = async function requestSupabaseEmailChange(email) {
+  if (!hasSupabaseBrowserSessionMarker()) throw new Error('Sua sessão expirou. Entre novamente.');
+  const client = await getClient();
+  const options = clientConfig.redirectUrl
+    ? { emailRedirectTo: clientConfig.redirectUrl }
+    : undefined;
+  const { error } = await client.auth.updateUser({ email }, options);
+  if (error) throw error;
+};
+
+window.updateSupabasePassword = async function updateSupabasePassword(password) {
+  if (!hasSupabaseBrowserSessionMarker()) throw new Error('Sua sessão expirou. Entre novamente.');
+  const client = await getClient();
+  const { error } = await client.auth.updateUser({ password });
+  if (error) throw error;
+};
+
 window.clearSupabaseBrowserSession = function clearSupabaseBrowserSession() {
   const sessionMarker = getSupabaseBrowserSessionMarker();
   try {

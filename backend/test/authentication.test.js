@@ -19,6 +19,7 @@ const {
   sendSignupConfirmation,
 } = require('../src/services/emailVerificationService');
 const { resendConfirmationSchema } = require('../src/validators/authValidators');
+const { updateMyProfileSchema } = require('../src/validators/userValidators');
 
 function responseMock() {
   return {
@@ -57,7 +58,7 @@ function stubMethod(t, target, methodName, implementation) {
 test('legacy unconfirmed users can still log in', async t => {
   const user = authUser();
   t.mock.method(supabase.auth, 'signInWithPassword', async () => ({
-    data: { user, session: { access_token: 'test-token' } },
+    data: { user, session: { access_token: 'test-token', refresh_token: 'test-refresh-token' } },
     error: null,
   }));
   stubMethod(t, prisma.user, 'findUnique', async () => ({
@@ -74,6 +75,7 @@ test('legacy unconfirmed users can still log in', async t => {
 
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.token, 'test-token');
+  assert.equal(res.body.refreshToken, 'test-refresh-token');
 });
 
 test('new unconfirmed users are denied at login and protected API middleware', async t => {
@@ -422,6 +424,48 @@ test('superadmin deletion anonymizes the profile and preserves linked content', 
   });
   assert.equal(res.body.ok, true);
   assert.equal(res.body.cleanupWarning, null);
+});
+
+test('authenticated users can update their own name and bio', async t => {
+  const userId = '00000000-0000-4000-8000-000000000005';
+  let updateInput;
+  stubMethod(t, prisma.user, 'update', async input => {
+    updateInput = input;
+    return {
+      id: userId,
+      name: input.data.name,
+      role: 'cidadao',
+      bio: input.data.bio,
+      photo_url: null,
+    };
+  });
+
+  const res = responseMock();
+  await userController.updateMyProfile({
+    user: { id: userId, email: 'person@example.test' },
+    validated: { body: { name: 'Novo Nome', bio: 'Minha bio' } },
+  }, res);
+
+  assert.deepEqual(updateInput, {
+    where: { id: userId },
+    data: { name: 'Novo Nome', bio: 'Minha bio' },
+    include: { authUser: { select: { email: true } } },
+  });
+  assert.equal(res.body.user.name, 'Novo Nome');
+  assert.equal(res.body.user.bio, 'Minha bio');
+  assert.equal(res.body.user.email, 'person@example.test');
+});
+
+test('profile update validates name and caps bio at 280 characters', () => {
+  assert.equal(updateMyProfileSchema.safeParse({
+    body: { name: 'Nome válido', bio: 'x'.repeat(280) },
+  }).success, true);
+  assert.equal(updateMyProfileSchema.safeParse({
+    body: { name: 'Nome válido', bio: 'x'.repeat(281) },
+  }).success, false);
+  assert.equal(updateMyProfileSchema.safeParse({
+    body: { name: 'A', bio: '' },
+  }).success, false);
 });
 
 test('superadmin cannot remove their own account', async () => {

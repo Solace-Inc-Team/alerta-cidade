@@ -9,12 +9,14 @@ const {
   updateUserRoleSchema,
   listUsersQuerySchema,
   idParamSchema,
+  updateMyProfileSchema,
 } = require('../validators/userValidators');
 
 const router = Router();
 
 // qualquer usuário autenticado pode trocar a própria foto
 router.patch('/me/photo', authenticate, avatarUpload.single('photo'), userController.updateMyPhoto);
+router.patch('/me', authenticate, validate(updateMyProfileSchema), userController.updateMyProfile);
 
 // o restante do painel de usuários é exclusivo do SUPERADMIN
 router.get('/', authenticate, authorize('superadmin'), validate(listUsersQuerySchema), userController.listUsers);

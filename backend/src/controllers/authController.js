@@ -107,6 +107,7 @@ async function login(req, res) {
 
   res.json({
     token: data.session.access_token,
+    refreshToken: data.session.refresh_token,
     user: sanitizeUser(user, data.user.email),
   });
 }

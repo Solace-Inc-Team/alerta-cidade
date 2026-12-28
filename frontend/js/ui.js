@@ -148,6 +148,7 @@ const ICONS = {
   video: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="2.5" y="6" width="13" height="12" rx="2"/><path d="M15.5 10.5 21 7.5v9l-5.5-3Z"/></svg>`,
   play: `<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>`,
   trash: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M9 7V4h6v3m-8 0 1 13a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2l1-13"/></svg>`,
+  settings: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2.75 1.75 1.7 2.4-.2 1 2.1 2.15 1-.2 2.4L21 12l-.9 2.25.2 2.4-2.15 1-1 2.1-2.4-.2L12 21.25l-1.75-1.7-2.4.2-1-2.1-2.15-1 .2-2.4L4 12l.9-2.25-.2-2.4 2.15-1 1-2.1 2.4.2L12 2.75Z"/><circle cx="12" cy="12" r="3"/></svg>`,
   check: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`,
   key: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="8" cy="15" r="4"/><path d="M10.5 12.5 20 3M16 7l2 2M13 10l2 2"/></svg>`,
   eye: `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.5"/></svg>`,
@@ -870,7 +871,9 @@ function profileScreen(user) {
         <h1>${escapeHTML(user.name)}</h1>
         <p class="muted">${escapeHTML(user.email)}</p>
         <span class="pill pill-green">${ROLE_LABELS[user.role]}</span>
+        ${user.bio ? `<p class="profile-bio">${escapeHTML(user.bio)}</p>` : ''}
       </div>
+      <button type="button" class="icon-btn profile-settings-button" data-action="edit-profile-settings" aria-label="Editar perfil" title="Editar perfil">${ICONS.settings}</button>
     </div>
 
     ${state.pendingProfilePhoto ? `
@@ -1024,6 +1027,49 @@ function resetPasswordModal(userId) {
         </div>
       </div>
       <button type="submit" class="btn btn-primary btn-block">Salvar nova senha</button>
+    </form>
+  `);
+}
+
+function profileSettingsModal(user) {
+  openModal(`
+    <div class="modal-head">
+      <h2>Editar perfil</h2>
+      <button class="icon-btn" data-action="close-modal" aria-label="Fechar">${ICONS.close}</button>
+    </div>
+    <div class="profile-settings-section">
+      <h3>Foto de perfil</h3>
+      <button type="button" class="btn btn-outline btn-block" data-action="open-profile-photo-source">${ICONS.camera} Alterar foto</button>
+    </div>
+    <form data-action="submit-profile-details" class="form profile-settings-section">
+      <h3>Informações do perfil</h3>
+      <label class="field"><span>Nome da conta</span><input type="text" name="name" value="${escapeHTML(user.name)}" minlength="2" maxlength="120" required autocomplete="name"></label>
+      <label class="field"><span>Bio</span><textarea name="bio" rows="3" maxlength="280" placeholder="Conte um pouco sobre você">${escapeHTML(user.bio || '')}</textarea></label>
+      <button type="submit" class="btn btn-primary btn-block">Salvar nome e bio</button>
+    </form>
+    <form data-action="submit-profile-email" class="form profile-settings-section">
+      <h3>Alterar e-mail</h3>
+      <p class="field-hint">Enviaremos um link para confirmar o novo endereço. A alteração só será concluída após a verificação.</p>
+      <label class="field"><span>Novo e-mail</span><input type="email" name="email" required maxlength="160" autocomplete="email"></label>
+      <button type="submit" class="btn btn-outline btn-block">Enviar confirmação</button>
+    </form>
+    <form data-action="submit-profile-password" class="form profile-settings-section">
+      <h3>Redefinir senha</h3>
+      <div class="field">
+        <span>Nova senha</span>
+        <div class="password-input-wrap">
+          <input type="password" name="password" minlength="6" maxlength="72" required autocomplete="new-password">
+          <button type="button" class="password-toggle" data-action="toggle-password" aria-label="Mostrar senha" aria-pressed="false">${ICONS.eye}</button>
+        </div>
+      </div>
+      <div class="field">
+        <span>Confirme a nova senha</span>
+        <div class="password-input-wrap">
+          <input type="password" name="passwordConfirmation" minlength="6" maxlength="72" required autocomplete="new-password">
+          <button type="button" class="password-toggle" data-action="toggle-password" aria-label="Mostrar senha" aria-pressed="false">${ICONS.eye}</button>
+        </div>
+      </div>
+      <button type="submit" class="btn btn-primary btn-block">Atualizar senha</button>
     </form>
   `);
 }
@@ -1560,6 +1606,12 @@ document.addEventListener('click', async (e) => {
       createUserModal();
       break;
 
+    case 'edit-profile-settings': {
+      const user = currentUser();
+      if (user) profileSettingsModal(user);
+      break;
+    }
+
     case 'open-reset-password':
       resetPasswordModal(el.dataset.id);
       break;
@@ -2079,6 +2131,41 @@ document.addEventListener('submit', async (e) => {
 
       closeModal();
       showToast('Senha redefinida com sucesso.', 'success');
+      break;
+    }
+
+    case 'submit-profile-details': {
+      const result = await updateMyProfile(data);
+      if (!result.ok) return showToast(result.msg, 'error');
+
+      closeModal();
+      render();
+      showToast('Perfil atualizado.', 'success');
+      break;
+    }
+
+    case 'submit-profile-email': {
+      const result = await requestMyEmailChange(data.email);
+      if (!result.ok) return showToast(result.msg, 'error');
+
+      closeModal();
+      showToast('Enviamos um link para confirmar o novo e-mail. A troca só será concluída após a verificação.', 'success');
+      break;
+    }
+
+    case 'submit-profile-password': {
+      if (data.password !== data.passwordConfirmation) {
+        return showToast('As senhas não conferem.', 'error');
+      }
+      if (data.password.length < 6 || data.password.length > 72) {
+        return showToast('A senha deve ter entre 6 e 72 caracteres.', 'error');
+      }
+
+      const result = await updateMyPassword(data.password);
+      if (!result.ok) return showToast(result.msg, 'error');
+
+      closeModal();
+      showToast('Senha atualizada com sucesso.', 'success');
       break;
     }
 

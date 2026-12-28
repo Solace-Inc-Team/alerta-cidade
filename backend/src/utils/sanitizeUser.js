@@ -10,6 +10,7 @@ function sanitizeUser(user, email) {
     role: user.role,
     email: email || user.authUser?.email || user.email || null,
     photoUrl: user.photo_url || user.photoUrl || null,
+    bio: user.bio || '',
     createdAt: user.created_at || user.createdAt || null,
   };
 }

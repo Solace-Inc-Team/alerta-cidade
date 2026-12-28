@@ -107,6 +107,18 @@ async function resetPassword(req, res) {
   res.json({ ok: true });
 }
 
+// PATCH /api/users/me — atualiza o nome e a bio do próprio perfil.
+async function updateMyProfile(req, res) {
+  const { name, bio } = req.validated.body;
+  const user = await prisma.user.update({
+    where: { id: req.user.id },
+    data: { name, bio: bio || null },
+    include: { authUser: { select: { email: true } } },
+  });
+
+  res.json({ user: sanitizeUser(user, req.user.email) });
+}
+
 // DELETE /api/users/:id — anonymiza o perfil e bloqueia o acesso sem apagar o conteúdo.
 async function deleteUser(req, res) {
   const { id } = req.validated.params;
@@ -216,6 +228,7 @@ module.exports = {
   listUsers,
   createUser,
   updateUserRole,
+  updateMyProfile,
   resetPassword,
   deleteUser,
   updateMyPhoto,

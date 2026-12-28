@@ -321,6 +321,11 @@ select { background: var(--white); border: 1.5px solid var(--gray-200); border-r
 
 /* ---------------- perfil ---------------- */
 .profile-head { display: flex; align-items: center; gap: 16px; padding: 22px; margin-bottom: 24px; }
+.profile-settings-button { margin-left: auto; flex: 0 0 auto; }
+.profile-bio { margin: 8px 0 0; color: var(--gray-500); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.profile-settings-section { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--gray-100); }
+.profile-settings-section h3 { margin: 0; font-size: 15px; }
+.profile-settings-section .btn svg { margin-right: 6px; vertical-align: middle; }
 .profile-photo-review { display: grid; grid-template-columns: 88px minmax(0, 1fr); align-items: center; gap: 12px; padding: 16px; margin-bottom: 24px; }
 .profile-photo-review img { width: 88px; aspect-ratio: 1; object-fit: cover; border-radius: 8px; }
 .profile-photo-review p { margin: 0 0 8px; font-size: 13px; }

@@ -69,6 +69,7 @@ function normalizeUser(user) {
     ...user,
     role,
     email: user.email || user.authUser?.email || '',
+    bio: user.bio || '',
     createdAt: user.createdAt || user.created_at || null,
     photo,
     photoUrl: photo,
@@ -487,6 +488,49 @@ async function updateUserPhoto(userId, photoData) {
     signedInUser = normalizeUser(user);
     usersCache = usersCache.map(item => item.id === userId ? signedInUser : item);
     return { ok: true, user: signedInUser };
+  } catch (error) {
+    return validationError(error.message);
+  }
+}
+
+async function updateMyProfile({ name, bio }) {
+  if (!signedInUser) return validationError('Sessão expirada.');
+  try {
+    const { user } = await apiUpdateMyProfile({ name: name.trim(), bio: bio.trim() });
+    signedInUser = normalizeUser(user);
+    usersCache = usersCache.map(item => item.id === signedInUser.id ? signedInUser : item);
+    return { ok: true, user: signedInUser };
+  } catch (error) {
+    return validationError(error.message);
+  }
+}
+
+async function requestMyEmailChange(email) {
+  if (!signedInUser) return validationError('Sessão expirada.');
+  const normalizedEmail = email.trim().toLowerCase();
+  if (!normalizedEmail) return validationError('Informe o novo e-mail.');
+  if (normalizedEmail === signedInUser.email.trim().toLowerCase()) {
+    return validationError('Esse já é o e-mail atual da conta.');
+  }
+  if (typeof window.requestSupabaseEmailChange !== 'function') {
+    return validationError('O serviço de autenticação ainda está carregando. Tente novamente.');
+  }
+  try {
+    await window.requestSupabaseEmailChange(normalizedEmail);
+    return { ok: true };
+  } catch (error) {
+    return validationError(error.message);
+  }
+}
+
+async function updateMyPassword(password) {
+  if (!signedInUser) return validationError('Sessão expirada.');
+  if (typeof window.updateSupabasePassword !== 'function') {
+    return validationError('O serviço de autenticação ainda está carregando. Tente novamente.');
+  }
+  try {
+    await window.updateSupabasePassword(password);
+    return { ok: true };
   } catch (error) {
     return validationError(error.message);
   }

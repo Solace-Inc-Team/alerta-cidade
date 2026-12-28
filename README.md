@@ -22,19 +22,31 @@ rodar, decisões técnicas): [`frontend/README.md`](./frontend/README.md) e
 
 ## Estado atual do projeto
 
-**Front-end**: funcional para as regras de negócio pedidas —
-autenticação, os 4 papéis, denúncias com foto/vídeo (upload ou câmera),
-comentários em thread, notificações, rascunho de formulário, painel do
-super admin. Ele usa a API; o `LocalStorage` guarda apenas o token e rascunhos.
+**Front-end**: interface web integrada à API, com autenticação pelo Supabase,
+confirmação de e-mail, os 4 papéis, denúncias com foto/vídeo (upload ou
+câmera), comentários em thread, notificações e painel do superadmin. O
+rascunho de denúncia é mantido localmente no navegador.
 
-**Backend**: a API está com a base pronta — banco de dados modelado
-(Prisma/PostgreSQL), autenticação por JWT, upload de mídia com validação de
-tamanho e duração de vídeo, e um endpoint para cada ação que o front-end já
-faz (criar/curtir/comentar/responder/etc.), com as mesmas regras de
-permissão por papel.
+**Perfil do usuário**: a engrenagem na tela de perfil abre as opções para
+alterar nome, foto e bio, atualizar a senha e solicitar a troca do e-mail.
+A troca de e-mail só é concluída depois que o novo endereço é confirmado.
+
+**Backend**: API Node.js/Express com PostgreSQL e Prisma, autenticação pelo
+Supabase Auth e endpoints protegidos por papel. As migrações versionadas ficam
+em `backend/prisma/migrations`.
 
 **Configuração inicial**: o Compose exige senha do banco e segredo JWT em um
-arquivo `.env`. O mapa usa OpenStreetMap e não exige chave de API.
+arquivo `.env`. O mapa usa OpenStreetMap e não exige chave de API. Ao aplicar
+uma nova migração em produção, execute `npm run prisma:deploy` na pasta
+`backend`, usando a `DATABASE_URL` do ambiente.
+
+## Configurações do perfil
+
+Na tela **Perfil**, selecione a engrenagem para editar as informações da
+conta. A bio aceita até 280 caracteres. A foto também pode ser trocada pelo
+seletor de arquivo ou pela câmera do dispositivo. O pedido de troca de e-mail
+envia um link de confirmação; o endereço atual continua valendo até a
+verificação do novo.
 
 ## Como rodar tudo com Docker
 
@@ -53,8 +65,8 @@ docker compose exec backend npm run seed
 
 ## Como rodar cada parte separadamente (sem Docker)
 
-Útil enquanto o front-end ainda não depende da API para nada — você pode
-mexer em um sem precisar subir o outro.
+O front-end estático pode ser servido separadamente, mas seus recursos de
+conta e denúncias dependem da API configurada.
 
 **Front-end** (não precisa de instalação):
 ```bash
@@ -74,14 +86,11 @@ npm run dev
 
 ## Padrões seguidos
 
-  (`data.js`) / interface (`ui.js`) / câmera (`camera.js`) não se misturam;
-  no back, `controllers` → `services` → `routes` → `middlewares` seguem a
-  separação convencional de uma API Express.
-  SQLite ou acesso a banco "cru", como pedido — migrações versionadas em
-  `backend/prisma/`.
-  `SUPERADMIN`), autorização por rota, senhas sempre com hash (bcrypt),
-  nunca devolvidas pela API.
-  solta espalhada pelos controllers.
-  (projeto completo), para reproduzir o ambiente de forma idêntica em
-  qualquer máquina.
-**Containerização** com `Dockerfile` (projeto completo), para reproduzir o ambiente de forma idêntica em
+* Front-end separado por responsabilidades: `api.js`, `data.js`, `ui.js` e
+  `camera.js`.
+* Backend organizado em rotas, middlewares, controllers, services e config.
+* PostgreSQL acessado pelo Prisma; alterações de schema usam migrações
+  versionadas.
+* Autorização por papel validada no backend; credenciais administrativas
+  ficam somente no ambiente privado da API.
+* Docker Compose para executar os serviços localmente.

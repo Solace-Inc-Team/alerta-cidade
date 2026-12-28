@@ -37,4 +37,19 @@ const idParamSchema = z.object({
   params: z.object({ id: z.string().uuid() }),
 });
 
-module.exports = { createUserSchema, resetPasswordSchema, updateUserRoleSchema, listUsersQuerySchema, idParamSchema, ADMIN_CREATABLE_ROLES };
+const updateMyProfileSchema = z.object({
+  body: z.object({
+    name: z.string().trim().min(2).max(120),
+    bio: z.string().trim().max(280),
+  }),
+});
+
+module.exports = {
+  createUserSchema,
+  resetPasswordSchema,
+  updateUserRoleSchema,
+  listUsersQuerySchema,
+  idParamSchema,
+  updateMyProfileSchema,
+  ADMIN_CREATABLE_ROLES,
+};
