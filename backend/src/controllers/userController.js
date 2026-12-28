@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const prisma = require('../config/prisma');
 const ApiError = require('../utils/ApiError');
 const sanitizeUser = require('../utils/sanitizeUser');
@@ -11,6 +12,7 @@ async function listUsers(req, res) {
   const { role, search } = req.validated.query;
 
   const where = {
+    NOT: { role: 'removido' },
     ...(role ? { role: { in: [role, role.toUpperCase()] } } : {}),
     ...(search
       ? {
@@ -74,6 +76,9 @@ async function updateUserRole(req, res) {
 
   const existing = await prisma.user.findUnique({ where: { id } });
   if (!existing) throw ApiError.notFound('Usuário não encontrado.');
+  if (String(existing.role || '').trim().toLowerCase() === 'removido') {
+    throw ApiError.notFound('Usuário não encontrado.');
+  }
 
   const user = await prisma.user.update({
     where: { id },
@@ -92,11 +97,77 @@ async function resetPassword(req, res) {
 
   const user = await prisma.user.findUnique({ where: { id } });
   if (!user) throw ApiError.notFound('Usuário não encontrado.');
+  if (String(user.role || '').trim().toLowerCase() === 'removido') {
+    throw ApiError.notFound('Usuário não encontrado.');
+  }
 
   const { error } = await getSupabaseAdmin().auth.admin.updateUserById(id, { password });
   if (error) throw ApiError.badRequest(error.message);
 
   res.json({ ok: true });
+}
+
+// DELETE /api/users/:id — anonymiza o perfil e bloqueia o acesso sem apagar o conteúdo.
+async function deleteUser(req, res) {
+  const { id } = req.validated.params;
+  if (id === req.user.id) {
+    throw ApiError.badRequest('Não é possível remover a própria conta.');
+  }
+
+  const user = await prisma.user.findUnique({ where: { id } });
+  if (!user) throw ApiError.notFound('Usuário não encontrado.');
+
+  const role = String(user.role || '').trim().toLowerCase();
+  if (role === 'superadmin') {
+    const activeSuperadmins = await prisma.user.count({
+      where: { role: { in: ['superadmin', 'SUPERADMIN'] } },
+    });
+    if (activeSuperadmins <= 1) {
+      throw new ApiError(409, 'Não é possível remover o último super administrador ativo.');
+    }
+  }
+
+  const { error } = await getSupabaseAdmin().auth.admin.updateUserById(id, {
+    email: `removido-${id}@example.invalid`,
+    email_confirm: true,
+    password: crypto.randomBytes(48).toString('hex'),
+    ban_duration: '876000h',
+    user_metadata: { name: 'Conta removida', account_removed: true },
+  });
+  if (error) {
+    throw new ApiError(502, 'Não foi possível bloquear a conta no serviço de autenticação.');
+  }
+
+  const avatarObjectPath = getAvatarStorageObjectPath(user.photo_url);
+  await prisma.user.update({
+    where: { id },
+    data: { name: 'Conta removida', role: 'removido', photo_url: null },
+  });
+
+  let cleanupWarning = null;
+  if (avatarObjectPath) {
+    try {
+      await removeStorageObject(avatarObjectPath);
+    } catch (error) {
+      console.error('Conta anonimizada, mas não foi possível remover o avatar do Storage:', error);
+      cleanupWarning = 'A conta foi anonimizada, mas não foi possível remover a foto de perfil antiga.';
+    }
+  }
+
+  res.json({ ok: true, cleanupWarning });
+}
+
+function getAvatarStorageObjectPath(photoUrl) {
+  if (!photoUrl) return null;
+  try {
+    const pathname = new URL(photoUrl).pathname;
+    const marker = '/storage/v1/object/public/media/';
+    const markerIndex = pathname.indexOf(marker);
+    if (markerIndex === -1) return null;
+    return decodeURIComponent(pathname.slice(markerIndex + marker.length));
+  } catch {
+    return null;
+  }
 }
 
 // PATCH /api/users/me/photo — qualquer usuário autenticado, para a própria foto.
@@ -137,4 +208,11 @@ async function updateMyPhoto(req, res) {
   }
 }
 
-module.exports = { listUsers, createUser, updateUserRole, resetPassword, updateMyPhoto };
+module.exports = {
+  listUsers,
+  createUser,
+  updateUserRole,
+  resetPassword,
+  deleteUser,
+  updateMyPhoto,
+};

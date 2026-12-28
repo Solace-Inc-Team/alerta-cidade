@@ -187,6 +187,14 @@ select { background: var(--white); border: 1.5px solid var(--gray-200); border-r
 }
 .password-toggle:hover { background: var(--gray-100); color: var(--green-dark); }
 .password-toggle:focus-visible { outline: 2px solid var(--green-line); outline-offset: 1px; }
+.confirmation-panel { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
+.confirmation-panel h2, .confirmation-panel p { margin: 0; }
+.confirmation-panel p { color: var(--gray-500); font-size: 13.5px; line-height: 1.55; }
+.confirmation-panel .confirmation-email { color: var(--ink); overflow-wrap: anywhere; }
+.confirmation-panel .btn { margin-top: 8px; }
+.confirmation-icon { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; color: var(--green-dark); background: var(--green-light); }
+.confirmation-icon svg { width: 22px; height: 22px; }
+.user-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 .location-picker { display: flex; flex-direction: column; gap: 8px; }
 .location-picker-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }

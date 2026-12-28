@@ -45,6 +45,9 @@ async function authenticate(req, res, next) {
   if (!profile) {
     throw ApiError.unauthorized('Perfil do usuário não encontrado.');
   }
+  if (normalizeRole(profile.role) === 'removido') {
+    throw ApiError.forbidden('Esta conta foi removida.');
+  }
 
   req.user = {
     id: profile.id,
@@ -94,7 +97,7 @@ async function optionalAuthenticate(req, res, next) {
         where: { id: user.id },
       });
 
-      if (profile) {
+      if (profile && normalizeRole(profile.role) !== 'removido') {
         req.user = {
           id: profile.id,
           name: profile.name,

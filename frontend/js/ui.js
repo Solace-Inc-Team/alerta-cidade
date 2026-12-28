@@ -8,6 +8,7 @@
 const state = {
   screen: 'auth',          // auth | dashboard | create | detail | profile | admin
   authMode: 'login',       // login | cadastro
+  registrationPendingEmail: null,
   googleOAuthEnabled: false,
   selectedId: null,
   filters: { category: 'all', status: 'all', sort: 'recent', search: '' },
@@ -305,6 +306,7 @@ function notifDropdownHTML(userId) {
 
 function authScreen() {
   const isLogin = state.authMode === 'login';
+  const confirmationPending = !!state.registrationPendingEmail;
   return `
   <div class="auth-wrap">
     <div class="auth-side">
@@ -321,10 +323,11 @@ function authScreen() {
       </ul>
     </div>
     <div class="auth-card">
-      <div class="auth-toggle">
-        <button class="${isLogin ? 'active' : ''}" data-action="auth-mode" data-mode="login">Entrar</button>
-        <button class="${!isLogin ? 'active' : ''}" data-action="auth-mode" data-mode="cadastro">Criar conta</button>
-      </div>
+      ${confirmationPending ? '' : `
+        <div class="auth-toggle">
+          <button class="${isLogin ? 'active' : ''}" data-action="auth-mode" data-mode="login">Entrar</button>
+          <button class="${!isLogin ? 'active' : ''}" data-action="auth-mode" data-mode="cadastro">Criar conta</button>
+        </div>`}
       ${state.sessionRestoreError ? `
         <div class="session-restore-error" role="alert">
           <p>${escapeHTML(state.sessionRestoreError)}</p>
@@ -332,8 +335,21 @@ function authScreen() {
             ${state.sessionRestoreRetrying ? 'Verificando...' : 'Tentar novamente'}
           </button>
         </div>` : ''}
-      ${isLogin ? loginForm() : registerForm()}
+      ${confirmationPending ? registrationConfirmationScreen() : (isLogin ? loginForm() : registerForm())}
     </div>
+  </div>`;
+}
+
+function registrationConfirmationScreen() {
+  return `
+  <div class="confirmation-panel" role="status">
+    <div class="confirmation-icon" aria-hidden="true">${ICONS.check}</div>
+    <h2>Confirme seu e-mail</h2>
+    <p>O Supabase enviou uma mensagem com o link de confirmação para:</p>
+    <p class="confirmation-email"><b>${escapeHTML(state.registrationPendingEmail)}</b></p>
+    <p>Abra o link recebido para ativar sua conta. Se não encontrar a mensagem, confira também a pasta de spam ou lixo eletrônico.</p>
+    <button type="button" class="btn btn-outline btn-block" data-action="resend-confirmation" data-email="${escapeHTML(state.registrationPendingEmail)}">Reenviar e-mail de confirmação</button>
+    <button type="button" class="btn btn-primary btn-block" data-action="back-to-login">Voltar para entrar</button>
   </div>`;
 }
 
@@ -355,7 +371,6 @@ function loginForm() {
     </div>
     <button type="submit" class="btn btn-primary btn-block">Entrar</button>
     <button type="button" class="btn btn-outline btn-block" data-action="google-login" ${state.googleOAuthEnabled ? '' : 'hidden'}>Continuar com Google</button>
-    <button type="button" class="link-btn" data-action="resend-confirmation">Reenviar confirmação de e-mail</button>
   </form>`;
 }
 
@@ -380,6 +395,7 @@ function registerForm() {
       </div>
     </div>
     <button type="submit" class="btn btn-primary btn-block">Criar conta</button>
+    <button type="button" class="link-btn" data-action="resend-confirmation">Não recebeu o e-mail? Reenviar confirmação</button>
     <button type="button" class="btn btn-outline btn-block" data-action="google-login" ${state.googleOAuthEnabled ? '' : 'hidden'}>Cadastrar com Google</button>
   </form>`;
 }
@@ -940,7 +956,10 @@ function adminScreen() {
               </select>
             </td>
             <td>${formatDate(u.createdAt)}</td>
-            <td><button class="btn btn-outline btn-sm" data-action="open-reset-password" data-id="${u.id}">${ICONS.key} Redefinir senha</button></td>
+            <td class="user-actions">
+              <button class="btn btn-outline btn-sm" data-action="open-reset-password" data-id="${u.id}">${ICONS.key} Redefinir senha</button>
+              ${u.id === currentUser()?.id ? '' : `<button class="btn btn-danger-outline btn-sm" data-action="delete-user" data-id="${u.id}">${ICONS.trash} Excluir conta</button>`}
+            </td>
           </tr>
         `).join('')}
       </tbody>
@@ -1367,7 +1386,14 @@ document.addEventListener('click', async (e) => {
       break;
 
     case 'auth-mode':
+      state.registrationPendingEmail = null;
       state.authMode = el.dataset.mode;
+      render();
+      break;
+
+    case 'back-to-login':
+      state.registrationPendingEmail = null;
+      state.authMode = 'login';
       render();
       break;
 
@@ -1398,11 +1424,20 @@ document.addEventListener('click', async (e) => {
 
     case 'resend-confirmation': {
       const form = el.closest('form');
-      const result = await resendConfirmation({
-        email: form?.elements.email?.value || '',
-        password: form?.elements.password?.value || '',
-      });
-      showToast(result.ok ? result.message : result.msg, result.ok ? 'success' : 'error');
+      const originalLabel = el.textContent;
+      el.disabled = true;
+      el.textContent = 'Enviando...';
+      try {
+        const result = await resendConfirmation({
+          email: el.dataset.email || form?.elements.email?.value || state.registrationPendingEmail || '',
+        });
+        showToast(result.ok ? result.message : result.msg, result.ok ? 'success' : 'error');
+      } finally {
+        if (el.isConnected) {
+          el.disabled = false;
+          el.textContent = originalLabel;
+        }
+      }
       break;
     }
 
@@ -1544,6 +1579,34 @@ document.addEventListener('click', async (e) => {
     case 'open-reset-password':
       resetPasswordModal(el.dataset.id);
       break;
+
+    case 'delete-user': {
+      const target = findUserById(el.dataset.id);
+      if (!target) {
+        showToast('Usuário não encontrado. Atualize a lista e tente novamente.', 'error');
+        break;
+      }
+      if (target.id === currentUser()?.id) {
+        showToast('Não é possível remover a própria conta.', 'error');
+        break;
+      }
+      const confirmed = confirm(
+        `Remover o acesso de ${target.name}?\n\nAs denúncias e os comentários serão preservados, mas a autoria será exibida como "Conta removida". Esta ação não pode ser desfeita.`
+      );
+      if (!confirmed) break;
+
+      const result = await deleteUserByAdmin(target.id);
+      if (!result.ok) {
+        showToast(result.msg, 'error');
+        break;
+      }
+      render();
+      showToast(
+        result.cleanupWarning || 'Conta anonimizada. Denúncias e comentários foram preservados.',
+        result.cleanupWarning ? 'error' : 'success'
+      );
+      break;
+    }
 
     /* ---- mídia da denúncia ---- */
     case 'open-media-source':
@@ -1837,6 +1900,7 @@ window.addEventListener('alertacidade:auth-config-ready', event => {
   });
 });
 window.addEventListener('alertacidade:auth-session-ready', async () => {
+  state.registrationPendingEmail = null;
   authActionVersion += 1;
   const result = await initializeData();
   if (result.status !== 'authenticated' || !currentUser()) {
@@ -1937,10 +2001,9 @@ document.addEventListener('submit', async (e) => {
           authActionVersion += 1;
           state.sessionRestoreError = null;
           state.sessionRestoreRetrying = false;
+          state.registrationPendingEmail = data.email.trim();
           state.screen = 'auth';
-          state.authMode = 'login';
           render();
-          showToast('Se o cadastro foi concluído, confira seu e-mail para confirmar a conta.', 'success');
           break;
         }
         authActionVersion += 1;

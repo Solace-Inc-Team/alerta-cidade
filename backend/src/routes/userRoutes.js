@@ -3,7 +3,13 @@ const userController = require('../controllers/userController');
 const validate = require('../middlewares/validate');
 const { authenticate, authorize } = require('../middlewares/auth');
 const { avatarUpload } = require('../middlewares/upload');
-const { createUserSchema, resetPasswordSchema, updateUserRoleSchema, listUsersQuerySchema } = require('../validators/userValidators');
+const {
+  createUserSchema,
+  resetPasswordSchema,
+  updateUserRoleSchema,
+  listUsersQuerySchema,
+  idParamSchema,
+} = require('../validators/userValidators');
 
 const router = Router();
 
@@ -15,5 +21,6 @@ router.get('/', authenticate, authorize('superadmin'), validate(listUsersQuerySc
 router.post('/', authenticate, authorize('superadmin'), validate(createUserSchema), userController.createUser);
 router.patch('/:id/role', authenticate, authorize('superadmin'), validate(updateUserRoleSchema), userController.updateUserRole);
 router.patch('/:id/password', authenticate, authorize('superadmin'), validate(resetPasswordSchema), userController.resetPassword);
+router.delete('/:id', authenticate, authorize('superadmin'), validate(idParamSchema), userController.deleteUser);
 
 module.exports = router;

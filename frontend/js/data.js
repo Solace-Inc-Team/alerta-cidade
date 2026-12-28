@@ -400,11 +400,11 @@ async function login({ email, password }) {
   }
 }
 
-async function resendConfirmation({ email, password }) {
+async function resendConfirmation({ email }) {
   email = (email || '').trim().toLowerCase();
-  if (!email || !password) return validationError('Informe e-mail e senha para solicitar o reenvio.');
+  if (!email) return validationError('Informe seu e-mail para solicitar o reenvio.');
   try {
-    const result = await apiResendConfirmation({ email, password });
+    const result = await apiResendConfirmation({ email });
     return { ok: true, message: result.message };
   } catch (error) {
     return validationError(error.message);
@@ -445,6 +445,22 @@ async function resetUserPassword(userId, newPassword) {
   try {
     await apiResetUserPassword(userId, newPassword);
     return { ok: true };
+  } catch (error) {
+    return validationError(error.message);
+  }
+}
+
+async function deleteUserByAdmin(userId) {
+  if (!signedInUser || signedInUser.role !== 'superadmin') {
+    return validationError('Apenas o super administrador pode remover contas.');
+  }
+  if (signedInUser.id === userId) {
+    return validationError('Não é possível remover a própria conta.');
+  }
+  try {
+    const result = await apiDeleteUser(userId);
+    usersCache = usersCache.filter(user => user.id !== userId);
+    return { ok: true, cleanupWarning: result.cleanupWarning || null };
   } catch (error) {
     return validationError(error.message);
   }

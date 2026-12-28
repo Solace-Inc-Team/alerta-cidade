@@ -307,6 +307,10 @@ async function apiResetUserPassword(id, password) {
   return apiFetch(`/users/${encodeURIComponent(id)}/password`, { method: 'PATCH', body: { password } });
 }
 
+async function apiDeleteUser(id) {
+  return apiFetch(`/users/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
 async function apiUpdateMyPhoto(photo) {
   const body = new FormData();
   const file = await mediaToFile(photo);

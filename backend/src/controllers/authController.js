@@ -6,7 +6,6 @@ const {
   EMAIL_VERIFICATION_FLAG,
   createPendingAuthUser,
   getAuthRedirectUrl,
-  getConfirmationSentAt,
   hasGoogleIdentity,
   requiresEmailVerification,
   sendSignupConfirmation,
@@ -14,6 +13,17 @@ const {
 
 const GENERIC_RESEND_MESSAGE = 'Se houver uma confirmação pendente para esta conta, enviaremos as instruções.';
 const confirmationResendsInProgress = new Set();
+const confirmationResendTimestamps = new Map();
+const CONFIRMATION_RESEND_INTERVAL_MS = 60_000;
+
+function recordConfirmationEmailSent(email, sentAt = Date.now()) {
+  for (const [address, timestamp] of confirmationResendTimestamps) {
+    if (sentAt - timestamp >= CONFIRMATION_RESEND_INTERVAL_MS) {
+      confirmationResendTimestamps.delete(address);
+    }
+  }
+  confirmationResendTimestamps.set(email, sentAt);
+}
 
 function isDuplicateAuthUser(error) {
   return error?.code === 'user_already_exists'
@@ -58,6 +68,7 @@ async function register(req, res) {
   });
 
   await sendSignupConfirmation(email);
+  recordConfirmationEmailSent(email);
 
   res.status(202).json({
     message: 'Se o endereço puder ser usado, enviaremos um link de confirmação. Confirme-o antes de entrar.',
@@ -90,6 +101,9 @@ async function login(req, res) {
   if (!user) {
     throw ApiError.unauthorized('Perfil do usuário não encontrado.');
   }
+  if (String(user.role || '').trim().toLowerCase() === 'removido') {
+    throw ApiError.unauthorized('E-mail ou senha inválidos.');
+  }
 
   res.json({
     token: data.session.access_token,
@@ -98,36 +112,23 @@ async function login(req, res) {
 }
 
 async function resendConfirmation(req, res) {
-  const { email, password } = req.validated.body;
-  const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-
-  if (error || !data.user) {
-    return res.status(202).json({ message: GENERIC_RESEND_MESSAGE });
-  }
-
-  if (!requiresEmailVerification(data.user)) {
-    return res.status(202).json({ message: GENERIC_RESEND_MESSAGE });
-  }
-
-  if (confirmationResendsInProgress.has(data.user.id)) {
+  const { email } = req.validated.body;
+  const now = Date.now();
+  const lastSentAt = confirmationResendTimestamps.get(email);
+  if (
+    confirmationResendsInProgress.has(email)
+    || (lastSentAt && now - lastSentAt < CONFIRMATION_RESEND_INTERVAL_MS)
+  ) {
     throw new ApiError(429, 'Aguarde antes de solicitar outro e-mail de confirmação.');
   }
 
-  confirmationResendsInProgress.add(data.user.id);
+  confirmationResendsInProgress.add(email);
   try {
-    const confirmationSentAt = await getConfirmationSentAt(data.user.id);
-    const lastSentAt = Date.parse(confirmationSentAt);
-    if (!Number.isFinite(lastSentAt)) {
-      throw new ApiError(503, 'Não foi possível verificar o reenvio. Tente novamente.');
-    }
-    if (Date.now() - lastSentAt < 60_000) {
-      throw new ApiError(429, 'Aguarde antes de solicitar outro e-mail de confirmação.');
-    }
-
-    await sendSignupConfirmation(data.user.email);
+    await sendSignupConfirmation(email);
+    recordConfirmationEmailSent(email);
     res.status(202).json({ message: GENERIC_RESEND_MESSAGE });
   } finally {
-    confirmationResendsInProgress.delete(data.user.id);
+    confirmationResendsInProgress.delete(email);
   }
 }
 
@@ -148,6 +149,9 @@ async function completeAuthSession(req, res) {
   }
 
   let user = await prisma.user.findUnique({ where: { id: authUser.id } });
+  if (user && String(user.role || '').trim().toLowerCase() === 'removido') {
+    throw ApiError.forbidden('Esta conta foi removida.');
+  }
   if (!user) {
     const isVerifiedSignup = authUser.app_metadata?.[EMAIL_VERIFICATION_FLAG] === true
       && !!authUser.email_confirmed_at;

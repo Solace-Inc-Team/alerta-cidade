@@ -18,6 +18,7 @@ const {
   EMAIL_VERIFICATION_FLAG,
   sendSignupConfirmation,
 } = require('../src/services/emailVerificationService');
+const { resendConfirmationSchema } = require('../src/validators/authValidators');
 
 function responseMock() {
   return {
@@ -267,174 +268,86 @@ test('confirmation resend delegates delivery to Supabase with the configured cal
   assert.equal(request.options.emailRedirectTo, process.env.AUTH_REDIRECT_URL);
 });
 
-test('resend does not send to legacy unconfirmed accounts', async t => {
-  const user = authUser();
-  let resendCalled = false;
-  let adminLookupCalled = false;
-  t.mock.method(supabase.auth, 'signInWithPassword', async () => ({
-    data: { user, session: { access_token: 'test-token' } },
-    error: null,
-  }));
-  t.mock.method(getSupabaseAdmin().auth.admin, 'getUserById', async () => {
-    adminLookupCalled = true;
-    return { data: { user }, error: null };
-  });
-  t.mock.method(supabase.auth, 'resend', async () => {
-    resendCalled = true;
+test('confirmation can be resent with only an email address', async t => {
+  const email = 'resend-without-password@example.test';
+  let request;
+  t.mock.method(supabase.auth, 'resend', async input => {
+    request = input;
     return { data: {}, error: null };
   });
 
   const res = responseMock();
   await authController.resendConfirmation({
-    validated: { body: { email: user.email, password: 'valid-test-password' } },
+    validated: { body: { email } },
   }, res);
 
   assert.equal(res.statusCode, 202);
-  assert.equal(resendCalled, false);
-  assert.equal(adminLookupCalled, false);
+  assert.equal(res.body.message, 'Se houver uma confirmação pendente para esta conta, enviaremos as instruções.');
+  assert.equal(request.type, 'signup');
+  assert.equal(request.email, email);
+  assert.equal(request.options.emailRedirectTo, process.env.AUTH_REDIRECT_URL);
+  assert.deepEqual(resendConfirmationSchema.parse({ body: { email } }).body, { email });
 });
 
-test('pending account within 60 seconds cannot resend confirmation', async t => {
-  const user = authUser({
-    app_metadata: { [EMAIL_VERIFICATION_FLAG]: true },
-  });
-  let requestedUserId;
-  let resendCalled = false;
-  t.mock.method(supabase.auth, 'signInWithPassword', async () => ({
-    data: { user, session: { access_token: 'test-token' } },
-    error: null,
-  }));
-  t.mock.method(getSupabaseAdmin().auth.admin, 'getUserById', async userId => {
-    requestedUserId = userId;
-    return {
-      data: { user: { confirmation_sent_at: new Date().toISOString() } },
-      error: null,
-    };
-  });
-  t.mock.method(supabase.auth, 'resend', async () => {
-    resendCalled = true;
-    return { data: {}, error: null };
-  });
-
-  const res = responseMock();
-  await assert.rejects(
-    authController.resendConfirmation({
-      validated: { body: { email: user.email, password: 'valid-test-password' } },
-    }, res),
-    error => error.statusCode === 429
-  );
-  assert.equal(requestedUserId, user.id);
-  assert.equal(resendCalled, false);
-});
-
-test('pending account outside 60 seconds can resend confirmation', async t => {
-  const user = authUser({
-    app_metadata: { [EMAIL_VERIFICATION_FLAG]: true },
-  });
-  let requestedUserId;
-  let resendCalled = false;
-  t.mock.method(supabase.auth, 'signInWithPassword', async () => ({
-    data: { user, session: { access_token: 'test-token' } },
-    error: null,
-  }));
-  t.mock.method(getSupabaseAdmin().auth.admin, 'getUserById', async userId => {
-    requestedUserId = userId;
-    return {
-      data: { user: { confirmation_sent_at: new Date(Date.now() - 61_000).toISOString() } },
-      error: null,
-    };
-  });
-  t.mock.method(supabase.auth, 'resend', async () => {
-    resendCalled = true;
-    return { data: {}, error: null };
-  });
-
-  const res = responseMock();
-  await authController.resendConfirmation({
-    validated: { body: { email: user.email, password: 'valid-test-password' } },
-  }, res);
-
-  assert.equal(requestedUserId, user.id);
-  assert.equal(resendCalled, true);
-  assert.equal(res.statusCode, 202);
-});
-
-test('Supabase admin lookup errors do not expose internal details or send email', async t => {
-  const user = authUser({
-    app_metadata: { [EMAIL_VERIFICATION_FLAG]: true },
-  });
-  const internalError = new Error('sensitive Supabase admin details');
-  let resendCalled = false;
-  t.mock.method(supabase.auth, 'signInWithPassword', async () => ({
-    data: { user, session: { access_token: 'test-token' } },
-    error: null,
-  }));
-  t.mock.method(getSupabaseAdmin().auth.admin, 'getUserById', async () => ({
-    data: { user: null },
-    error: internalError,
-  }));
-  t.mock.method(supabase.auth, 'resend', async () => {
-    resendCalled = true;
-    return { data: {}, error: null };
-  });
-
-  await assert.rejects(
-    authController.resendConfirmation({
-      validated: { body: { email: user.email, password: 'valid-test-password' } },
-    }, responseMock()),
-    error => error.statusCode === 503
-      && !error.message.includes(internalError.message)
-  );
-  assert.equal(resendCalled, false);
-});
-
-test('resend fails closed when confirmation_sent_at is absent or invalid', async t => {
-  const user = authUser({
-    app_metadata: { [EMAIL_VERIFICATION_FLAG]: true },
-  });
-  const admin = getSupabaseAdmin();
-  let confirmationSentAt;
-  let adminLookupCalls = 0;
+test('confirmation resend is throttled for one minute per email', async t => {
+  const email = 'resend-cooldown@example.test';
   let resendCalls = 0;
-
-  t.mock.method(supabase.auth, 'signInWithPassword', async () => ({
-    data: { user, session: { access_token: 'test-token' } },
-    error: null,
-  }));
-  t.mock.method(admin.auth.admin, 'getUserById', async () => {
-    adminLookupCalls += 1;
-    return {
-      data: { user: confirmationSentAt === undefined
-        ? {}
-        : { confirmation_sent_at: confirmationSentAt } },
-      error: null,
-    };
-  });
   t.mock.method(supabase.auth, 'resend', async () => {
     resendCalls += 1;
     return { data: {}, error: null };
   });
 
-  for (const timestamp of [undefined, 'not-a-timestamp']) {
-    confirmationSentAt = timestamp;
-    await assert.rejects(
-      authController.resendConfirmation({
-        validated: { body: { email: user.email, password: 'valid-test-password' } },
-      }, responseMock()),
-      error => error.statusCode === 503
-        && error.message === 'Não foi possível verificar o reenvio. Tente novamente.'
-    );
-  }
+  await authController.resendConfirmation({
+    validated: { body: { email } },
+  }, responseMock());
+  await assert.rejects(
+    authController.resendConfirmation({
+      validated: { body: { email } },
+    }, responseMock()),
+    error => error.statusCode === 429
+  );
+  assert.equal(resendCalls, 1);
+});
 
-  assert.equal(adminLookupCalls, 2);
-  assert.equal(resendCalls, 0);
+test('confirmation resend becomes available after the cooldown', async t => {
+  const email = 'resend-after-cooldown@example.test';
+  let now = Date.now();
+  let resendCalls = 0;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(supabase.auth, 'resend', async () => {
+    resendCalls += 1;
+    return { data: {}, error: null };
+  });
+
+  await authController.resendConfirmation({
+    validated: { body: { email } },
+  }, responseMock());
+  now += 60_001;
+  await authController.resendConfirmation({
+    validated: { body: { email } },
+  }, responseMock());
+
+  assert.equal(resendCalls, 2);
+});
+
+test('Supabase resend errors do not expose internal details', async t => {
+  const internalError = new Error('sensitive Supabase resend details');
+  t.mock.method(supabase.auth, 'resend', async () => ({
+    data: {},
+    error: { status: 500, code: 'internal_error', message: internalError.message },
+  }));
+
+  await assert.rejects(
+    authController.resendConfirmation({
+      validated: { body: { email: 'resend-error@example.test' } },
+    }, responseMock()),
+    error => error.statusCode === 503
+      && !error.message.includes(internalError.message)
+  );
 });
 
 test('simultaneous confirmation resend requests send at most one email per process', async t => {
-  const user = authUser({
-    app_metadata: { [EMAIL_VERIFICATION_FLAG]: true },
-  });
-  let adminLookupCalls = 0;
+  const email = 'resend-concurrently@example.test';
   let resendCalls = 0;
   let releaseSend;
   let notifySendStarted;
@@ -445,21 +358,6 @@ test('simultaneous confirmation resend requests send at most one email per proce
     notifySendStarted = resolve;
   });
 
-  t.mock.method(supabase.auth, 'signInWithPassword', async () => ({
-    data: { user, session: { access_token: 'test-token' } },
-    error: null,
-  }));
-  t.mock.method(getSupabaseAdmin().auth.admin, 'getUserById', async () => {
-    adminLookupCalls += 1;
-    return {
-      data: {
-        user: {
-          confirmation_sent_at: new Date(Date.now() - 61_000).toISOString(),
-        },
-      },
-      error: null,
-    };
-  });
   t.mock.method(supabase.auth, 'resend', async () => {
     resendCalls += 1;
     notifySendStarted();
@@ -468,19 +366,125 @@ test('simultaneous confirmation resend requests send at most one email per proce
   });
 
   const firstRequest = authController.resendConfirmation({
-    validated: { body: { email: user.email, password: 'valid-test-password' } },
+    validated: { body: { email } },
   }, responseMock());
   await sendStarted;
 
   await assert.rejects(
     authController.resendConfirmation({
-      validated: { body: { email: user.email, password: 'valid-test-password' } },
+      validated: { body: { email } },
     }, responseMock()),
     error => error.statusCode === 429
   );
   releaseSend();
   await firstRequest;
 
-  assert.equal(adminLookupCalls, 1);
   assert.equal(resendCalls, 1);
+});
+
+test('superadmin deletion anonymizes the profile and preserves linked content', async t => {
+  const admin = getSupabaseAdmin();
+  const userId = '00000000-0000-4000-8000-000000000002';
+  let authUpdate;
+  let profileUpdate;
+  t.mock.method(admin.auth.admin, 'updateUserById', async (id, attributes) => {
+    authUpdate = { id, attributes };
+    return { data: { user: authUser({ id }) }, error: null };
+  });
+  stubMethod(t, prisma.user, 'findUnique', async () => ({
+    id: userId,
+    name: 'Pessoa Excluída',
+    role: 'cidadao',
+    photo_url: null,
+  }));
+  stubMethod(t, prisma.user, 'update', async input => {
+    profileUpdate = input;
+    return input.data;
+  });
+
+  const res = responseMock();
+  await userController.deleteUser({
+    validated: { params: { id: userId } },
+    user: { id: '00000000-0000-4000-8000-000000000003', role: 'superadmin' },
+  }, res);
+
+  assert.equal(authUpdate.id, userId);
+  assert.equal(authUpdate.attributes.email, `removido-${userId}@example.invalid`);
+  assert.equal(authUpdate.attributes.email_confirm, true);
+  assert.equal(authUpdate.attributes.ban_duration, '876000h');
+  assert.equal(authUpdate.attributes.user_metadata.name, 'Conta removida');
+  assert.equal(authUpdate.attributes.password.length, 96);
+  assert.deepEqual(profileUpdate.where, { id: userId });
+  assert.deepEqual(profileUpdate.data, {
+    name: 'Conta removida',
+    role: 'removido',
+    photo_url: null,
+  });
+  assert.equal(res.body.ok, true);
+  assert.equal(res.body.cleanupWarning, null);
+});
+
+test('superadmin cannot remove their own account', async () => {
+  const userId = '00000000-0000-4000-8000-000000000003';
+  await assert.rejects(
+    userController.deleteUser({
+      validated: { params: { id: userId } },
+      user: { id: userId, role: 'superadmin' },
+    }, responseMock()),
+    error => error.statusCode === 400
+  );
+});
+
+test('superadmin cannot remove the last active superadmin', async t => {
+  const userId = '00000000-0000-4000-8000-000000000004';
+  let authUpdateCalled = false;
+  stubMethod(t, prisma.user, 'findUnique', async () => ({
+    id: userId,
+    name: 'Último Super Admin',
+    role: 'superadmin',
+    photo_url: null,
+  }));
+  stubMethod(t, prisma.user, 'count', async () => 1);
+  t.mock.method(getSupabaseAdmin().auth.admin, 'updateUserById', async () => {
+    authUpdateCalled = true;
+    return { data: {}, error: null };
+  });
+
+  await assert.rejects(
+    userController.deleteUser({
+      validated: { params: { id: userId } },
+      user: { id: '00000000-0000-4000-8000-000000000003', role: 'superadmin' },
+    }, responseMock()),
+    error => error.statusCode === 409
+  );
+  assert.equal(authUpdateCalled, false);
+});
+
+test('removed accounts cannot log in or access authenticated API routes', async t => {
+  const user = authUser({ email_confirmed_at: new Date().toISOString() });
+  t.mock.method(supabase.auth, 'signInWithPassword', async () => ({
+    data: { user, session: { access_token: 'test-token' } },
+    error: null,
+  }));
+  t.mock.method(supabase.auth, 'getUser', async () => ({
+    data: { user },
+    error: null,
+  }));
+  stubMethod(t, prisma.user, 'findUnique', async () => ({
+    id: user.id,
+    name: 'Conta removida',
+    role: 'removido',
+    photo_url: null,
+  }));
+
+  await assert.rejects(
+    authController.login({
+      validated: { body: { email: user.email, password: 'valid-test-password' } },
+    }, responseMock()),
+    error => error.statusCode === 401
+  );
+  await assert.rejects(
+    authenticate({ headers: { authorization: 'Bearer test-token' } }, {}, () => {}),
+    error => error.statusCode === 403
+  );
 });

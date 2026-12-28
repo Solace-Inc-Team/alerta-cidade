@@ -18,7 +18,6 @@ const loginSchema = z.object({
 const resendConfirmationSchema = z.object({
   body: z.object({
     email: z.string().trim().email('E-mail inválido.').transform(value => value.toLowerCase()),
-    password: z.string().min(1, 'Informe a senha.'),
   }),
 });
 
